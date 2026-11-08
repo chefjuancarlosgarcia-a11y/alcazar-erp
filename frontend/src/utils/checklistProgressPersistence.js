@@ -1,3 +1,5 @@
+import { checklistItemHasAnswer, checklistRunItemIsAnswered } from "./checklistItemAnswer"
+
 const DRAFT_PREFIX = "checklist-draft:"
 const META_PREFIX = "checklist-run-meta:"
 const ACTIVE_SESSION_PREFIX = "checklist-active-session:"
@@ -282,16 +284,7 @@ export function itemPayloadHasAnswer(payload = {}) {
   const hydrated = payload.has_local_photo
     ? { ...payload, photo_url: payload.photo_url || "pending" }
     : payload
-  const jsonValue = hydrated.response_json && Object.keys(hydrated.response_json).length > 0
-  return Boolean(
-    hydrated.checked
-    || hydrated.response_text
-    || hydrated.response_number != null && hydrated.response_number !== ""
-    || hydrated.response_date
-    || hydrated.response_time
-    || hydrated.photo_url
-    || jsonValue
-  )
+  return checklistItemHasAnswer(hydrated)
 }
 
 export function mergeRunWithLocalDrafts(run, drafts = []) {
@@ -309,22 +302,13 @@ export function mergeRunWithLocalDrafts(run, drafts = []) {
       if (serverHasAnswer && draftHasAnswer && draft.savedAt && item.completed_at) {
         if (new Date(item.completed_at) >= new Date(draft.savedAt)) return item
       }
-      return { ...item, ...mergedPayload }
+      return { ...item, ...mergedPayload, item_summary: false }
     })
   }
 }
 
 function itemHasAnswerFromRecord(item) {
-  const jsonValue = item.response_json && Object.keys(item.response_json).length > 0
-  return Boolean(
-    item.checked
-    || item.response_text
-    || item.response_number != null
-    || item.response_date
-    || item.response_time
-    || item.photo_url
-    || jsonValue
-  )
+  return checklistRunItemIsAnswered(item)
 }
 
 const WIZARD_DRAFT_PREFIX = "checklist-wizard:"

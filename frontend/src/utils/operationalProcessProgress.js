@@ -1,3 +1,4 @@
+import { checklistRunItemIsAnswered } from "./checklistItemAnswer"
 import { getChecklistOperationalDisplayStatus, CHECKLIST_OPERATIONAL_STATUS } from "./checklistOperationalStatus"
 
 export const OPERATIONAL_PROCESS_TYPES = [
@@ -150,18 +151,7 @@ function stepRunRef(step) {
 }
 
 function countAnsweredItems(items = []) {
-  return items.filter((item) => (
-    Boolean(
-      item?.checked
-      || item?.response_text
-      || item?.response_number != null
-      || item?.response_date
-      || item?.response_time
-      || item?.photo_url
-      || item?.completed_at
-      || (item?.response_json && Object.keys(item.response_json).length > 0)
-    )
-  )).length
+  return items.filter(checklistRunItemIsAnswered).length
 }
 
 export function getProcessItemTotals(processDetail) {

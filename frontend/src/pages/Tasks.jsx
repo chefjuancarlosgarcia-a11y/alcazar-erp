@@ -28,8 +28,8 @@ import {
   getChecklistIncidents,
   getChecklistManagementAlerts,
   getChecklistProfiles,
-  getChecklistRuns,
   loadModuleChecklistRuns,
+  reloadChecklistRun,
   getChecklistTemplateSuggestions,
   getChecklistTemplates,
   generateDueChecklistRuns,
@@ -57,6 +57,11 @@ import OperationalProcessTodayCard from "../components/checklists/OperationalPro
 import OperationalProcessTodayDetail from "../components/checklists/OperationalProcessTodayDetail"
 import OverdueChecklistsPanel from "../components/checklists/OverdueChecklistsPanel"
 import { formatOverdueDaysLabel } from "../utils/overdueChecklistsView"
+import {
+  checklistRunItemCounts,
+  checklistRunItemIsAnswered,
+  isCurrentChecklistDetailRequest
+} from "../utils/checklistItemAnswer"
 import {
   appendLocalChecklistAudit,
   clearActiveChecklistSession,
@@ -1683,6 +1688,8 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
   const [message, setMessage] = useState("")
   const [editingTemplate, setEditingTemplate] = useState(null)
   const [selectedRunId, setSelectedRunId] = useState("")
+  const [runDetail, setRunDetail] = useState({ runId: "", status: "idle", run: null, error: "" })
+  const [detailRetryNonce, setDetailRetryNonce] = useState(0)
   const [selectedIncidentId, setSelectedIncidentId] = useState(initialChecklistView === "incidents" ? initialRunId : "")
   const [selectedAlertId, setSelectedAlertId] = useState(initialChecklistView === "alerts" ? initialRunId : "")
   const [createWizardOpen, setCreateWizardOpen] = useState(false)
@@ -1695,6 +1702,8 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
   const sessionRestoreHandledRef = useRef(false)
   const refreshInFlightRef = useRef(false)
   const processDetailsLoadedDatesRef = useRef(new Set())
+  const detailRequestRef = useRef(0)
+  const selectedRunIdRef = useRef("")
   const { busy: runActionBusy, run: runChecklistAction } = useActionGuard()
   const { busy: templateActionBusy, run: runTemplateAction } = useActionGuard()
   const { busy: approvalActionBusy, run: runApprovalAction } = useActionGuard()
@@ -1716,7 +1725,7 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
     () => collectProcessChildRunIds(processRunDetails),
     [processRunDetails]
   )
-  const selectedRun = runs.find((run) => run.id === selectedRunId)
+  selectedRunIdRef.current = selectedRunId
   const activeTemplates = templates.filter((template) => template.status === "active")
   const visibleRuns = runs.filter((run) => (
     run.status !== "cancelled" && canSeeChecklistRun(run, stableUser, profiles, {
@@ -1793,9 +1802,17 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
         item.id === draft.runId
           ? {
             ...item,
-            checklist_run_items: (item.checklist_run_items || []).map((runItem) => (
-              runItem.id === draft.itemId ? { ...runItem, ...result.data } : runItem
-            ))
+            checklist_run_items: (item.checklist_run_items || []).map((runItem) => {
+              if (runItem.id !== draft.itemId) return runItem
+              if (runItem.item_summary) {
+                return {
+                  id: runItem.id,
+                  completed_at: result.data?.completed_at ?? runItem.completed_at ?? null,
+                  item_summary: true
+                }
+              }
+              return { ...runItem, ...result.data, item_summary: false }
+            })
           }
           : item
       ))
@@ -1806,6 +1823,8 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
   const closeRunDetail = useCallback(() => {
     runDetailDismissedRef.current = true
     deepLinkRunHandledRef.current = true
+    detailRequestRef.current += 1
+    setRunDetail({ runId: "", status: "idle", run: null, error: "" })
     const returnSection = detailReturnSection || sectionRef.current
     setSelectedRunId("")
     setDetailReturnSection(null)
@@ -1979,6 +1998,7 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
 
       setTemplates(templateResult.data || [])
       const syncedRuns = await replayPendingChecklistDrafts(runResult.data || [])
+      // El listado es resumido. No reemplaza el detalle abierto ni sus cambios locales.
       setRuns(syncedRuns)
       setProcessRunDetails(canViewOperationalProcessGroups ? (processResult?.data || []) : [])
       const loadedProcessDetails = canViewOperationalProcessGroups ? (processResult?.data || []) : []
@@ -2123,6 +2143,45 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
     refreshRef.current()
   }, [user?.id, canViewChecklistLibrary, canManageCoverage, canManageManagementAlerts])
 
+  useEffect(() => {
+    if (!selectedRunId) {
+      detailRequestRef.current += 1
+      setRunDetail({ runId: "", status: "idle", run: null, error: "" })
+      return undefined
+    }
+    const requestId = ++detailRequestRef.current
+    const runId = selectedRunId
+    setRunDetail({ runId, status: "loading", run: null, error: "" })
+    let active = true
+    reloadChecklistRun(runId).then((result) => {
+      if (!active) return
+      if (!isCurrentChecklistDetailRequest({
+        requestId,
+        activeRequestId: detailRequestRef.current,
+        runId,
+        selectedRunId: selectedRunIdRef.current
+      })) return
+      if (result.error || !result.data) {
+        setRunDetail({
+          runId,
+          status: "error",
+          run: null,
+          error: result.error?.message || "No se pudo cargar la checklist."
+        })
+        return
+      }
+      setRunDetail({
+        runId,
+        status: "ready",
+        run: mergeRunWithLocalDrafts(result.data, listChecklistDraftsForRun(runId)),
+        error: ""
+      })
+    })
+    return () => {
+      active = false
+    }
+  }, [selectedRunId, detailRetryNonce, mergeRunWithLocalDrafts])
+
   useEffect(() => installChecklistLifecycleGuards(), [])
 
   useEffect(() => {
@@ -2174,9 +2233,6 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
   useEffect(() => {
     if (section === "create") setCreateWizardOpen(true)
   }, [section])
-
-  const selectedRunIdRef = useRef(selectedRunId)
-  selectedRunIdRef.current = selectedRunId
 
   useEffect(() => {
     async function handleSessionInterrupted(event) {
@@ -2599,10 +2655,29 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
       await logChecklistAudit("autosave_success", runId, { itemId })
     }
 
-    setRuns((current) => current.map((entry) => ({
-      ...entry,
-      checklist_run_items: (entry.checklist_run_items || []).map((item) => item.id === itemId ? { ...item, ...result.data } : item)
-    })))
+    setRuns((current) => current.map((entry) => {
+      if (!runId || entry.id !== runId) return entry
+      return {
+        ...entry,
+        checklist_run_items: (entry.checklist_run_items || []).map((item) => (
+          item.id === itemId
+            ? { id: item.id, completed_at: result.data?.completed_at ?? null, item_summary: true }
+            : item
+        ))
+      }
+    }))
+    setRunDetail((current) => {
+      if (!runId || current.runId !== runId || current.status !== "ready" || !current.run) return current
+      return {
+        ...current,
+        run: {
+          ...current.run,
+          checklist_run_items: (current.run.checklist_run_items || []).map((item) => (
+            item.id === itemId ? { ...item, ...result.data, item_summary: false } : item
+          ))
+        }
+      }
+    })
     return result
   }
 
@@ -2695,7 +2770,10 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
           canViewProcessGroups={canViewOperationalProcessGroups}
           profiles={profiles}
           loading={(loading || ensuringToday) && runs.length === 0}
-          selectedRun={selectedRun && isChecklistRunOperationalTodayWork(selectedRun) ? selectedRun : null}
+          selectedRun={selectedRunId && runDetail.status === "ready" && runDetail.runId === selectedRunId ? runDetail.run : null}
+          detailStatus={selectedRunId ? (runDetail.runId === selectedRunId ? runDetail.status : "loading") : "idle"}
+          detailError={runDetail.runId === selectedRunId ? runDetail.error : ""}
+          onRetryDetail={() => setDetailRetryNonce((current) => current + 1)}
           onSelect={(runId) => (runId ? selectRun(runId, "today") : closeRunDetail())}
           onStart={startRun}
           onUpdateItem={updateRunItem}
@@ -2720,7 +2798,10 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
         <ChecklistOverdue
           runs={visibleRuns}
           profiles={profiles}
-          selectedRun={selectedRun && isChecklistRunOverdueBucket(selectedRun) ? selectedRun : null}
+          selectedRun={selectedRunId && runDetail.status === "ready" && runDetail.runId === selectedRunId ? runDetail.run : null}
+          detailStatus={selectedRunId ? (runDetail.runId === selectedRunId ? runDetail.status : "loading") : "idle"}
+          detailError={runDetail.runId === selectedRunId ? runDetail.error : ""}
+          onRetryDetail={() => setDetailRetryNonce((current) => current + 1)}
           onSelect={(runId) => (runId ? selectRun(runId, "overdue") : closeRunDetail())}
           onStart={startRun}
           onUpdateItem={updateRunItem}
@@ -2739,7 +2820,10 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
           canViewProcessGroups={canViewOperationalProcessGroups}
           onEnsureProcessDetailsForDates={ensureProcessDetailsForDates}
           profiles={profiles}
-          selectedRun={selectedRun && isChecklistRunCompleted(selectedRun) ? selectedRun : null}
+          selectedRun={selectedRunId && runDetail.status === "ready" && runDetail.runId === selectedRunId ? runDetail.run : null}
+          detailStatus={selectedRunId ? (runDetail.runId === selectedRunId ? runDetail.status : "loading") : "idle"}
+          detailError={runDetail.runId === selectedRunId ? runDetail.error : ""}
+          onRetryDetail={() => setDetailRetryNonce((current) => current + 1)}
           onSelect={(runId) => (runId ? selectRun(runId, "completed") : closeRunDetail())}
           onUpdateItem={updateRunItem}
           onComplete={completeRun}
@@ -2958,6 +3042,9 @@ function ChecklistRunDetailShell({
   backLabel,
   summary,
   selectedRun,
+  detailStatus = "idle",
+  detailError = "",
+  onRetryDetail,
   profiles,
   currentUser,
   onSelect,
@@ -2969,17 +3056,29 @@ function ChecklistRunDetailShell({
   runActionBusy = false,
   children
 }) {
-  if (selectedRun) {
-    const coverage = coverageByRunId?.[selectedRun.id]
-    return (
-      <>
-        <div className="checklist-today-toolbar">
-          <button type="button" className="checklist-back-button" onClick={() => onSelect("")}>
-            {backLabel}
-          </button>
-          {summary ? <span className="tasks-muted">{summary}</span> : null}
+  const detailOpen = detailStatus === "loading" || detailStatus === "error" || Boolean(selectedRun)
+  if (!detailOpen) return children
+  const coverage = selectedRun ? coverageByRunId?.[selectedRun.id] : null
+  return (
+    <>
+      <div className="checklist-today-toolbar">
+        <button type="button" className="checklist-back-button" onClick={() => onSelect("")}>
+          {backLabel}
+        </button>
+        {summary ? <span className="tasks-muted">{summary}</span> : null}
+      </div>
+      {detailStatus === "loading" ? (
+        <p className="tasks-muted" role="status">Cargando checklist...</p>
+      ) : null}
+      {detailStatus === "error" ? (
+        <div className="tasks-panel">
+          <p className="tasks-warning" role="alert">{detailError || "No se pudo cargar la checklist."}</p>
+          <button type="button" className="tasks-secondary" onClick={onRetryDetail}>Reintentar</button>
         </div>
+      ) : null}
+      {detailStatus === "ready" && selectedRun ? (
         <ChecklistGuidedRun
+          key={selectedRun.id}
           run={selectedRun}
           profiles={profiles}
           currentUser={currentUser}
@@ -2991,10 +3090,9 @@ function ChecklistRunDetailShell({
           canAssignReplacement={canAssignReplacement?.(selectedRun)}
           completeRunBusy={runActionBusy}
         />
-      </>
-    )
-  }
-  return children
+      ) : null}
+    </>
+  )
 }
 
 function ChecklistDashboardScopeKpis({ processCount, individualCount, showProcessKpi = true }) {
@@ -3081,7 +3179,10 @@ function ChecklistToday({
   onGoToOverdue,
   canManageTodayAdminActions = false,
   onTodayAdminAction,
-  runActionBusy = false
+  runActionBusy = false,
+  detailStatus = "idle",
+  detailError = "",
+  onRetryDetail
 }) {
   const [selectedProcessDetail, setSelectedProcessDetail] = useState(null)
   const [scopeTab, setScopeTab] = useState(() => (canViewProcessGroups ? "processes" : "individuals"))
@@ -3183,11 +3284,14 @@ function ChecklistToday({
 
   return (
     <div className="checklists-today">
-      {selectedRun ? (
+      {selectedRun || detailStatus === "loading" || detailStatus === "error" ? (
         <ChecklistRunDetailShell
           backLabel={processDetailBackLabel}
           summary={`${todayRuns.length} checklist${todayRuns.length === 1 ? "" : "s"} para hoy`}
           selectedRun={selectedRun}
+          detailStatus={detailStatus}
+          detailError={detailError}
+          onRetryDetail={onRetryDetail}
           profiles={profiles}
           currentUser={currentUser}
           onSelect={onSelect}
@@ -3330,7 +3434,10 @@ function ChecklistOverdue({
   canAssignReplacement,
   coverageByRunId,
   currentUser,
-  runActionBusy = false
+  runActionBusy = false,
+  detailStatus = "idle",
+  detailError = "",
+  onRetryDetail
 }) {
   const overdueRuns = useMemo(
     () => filterRunsWithoutCompletedDuplicate(runs.filter(isChecklistRunOverdueBucket)),
@@ -3348,6 +3455,9 @@ function ChecklistOverdue({
         backLabel="← Volver a vencidas"
         summary={`${overdueRuns.length} corrida${overdueRuns.length === 1 ? "" : "s"} vencida${overdueRuns.length === 1 ? "" : "s"} pendientes`}
         selectedRun={selectedRun}
+        detailStatus={detailStatus}
+        detailError={detailError}
+        onRetryDetail={onRetryDetail}
         profiles={profiles}
         currentUser={currentUser}
         onSelect={onSelect}
@@ -3389,7 +3499,10 @@ function ChecklistCompleted({
   onAssignReplacement,
   canAssignReplacement,
   coverageByRunId,
-  currentUser
+  currentUser,
+  detailStatus = "idle",
+  detailError = "",
+  onRetryDetail
 }) {
   const [selectedProcessDetail, setSelectedProcessDetail] = useState(null)
   const [scopeTab, setScopeTab] = useState(() => (canViewProcessGroups ? "processes" : "individuals"))
@@ -3487,11 +3600,14 @@ function ChecklistCompleted({
 
   return (
     <div className="checklists-completed">
-      {selectedRun ? (
+      {selectedRun || detailStatus === "loading" || detailStatus === "error" ? (
         <ChecklistRunDetailShell
           backLabel={activeProcessDetail ? "← Volver al proceso" : "← Volver a completadas"}
           summary={`${completedRuns.length} checklist${completedRuns.length === 1 ? "" : "s"} completada${completedRuns.length === 1 ? "" : "s"}`}
           selectedRun={selectedRun}
+          detailStatus={detailStatus}
+          detailError={detailError}
+          onRetryDetail={onRetryDetail}
           profiles={profiles}
           currentUser={currentUser}
           onSelect={onSelect}
@@ -3673,8 +3789,7 @@ function ChecklistTodayCard({
 }) {
   const [replacementOpen, setReplacementOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
-  const completedItems = (run.checklist_run_items || []).filter(itemHasAnswer).length
-  const totalItems = run.checklist_run_items?.length || 0
+  const { done: completedItems, total: totalItems } = checklistRunItemCounts(run)
   const status = normalizeChecklistRunStatus(run?.status)
   const displayStatus = getChecklistOperationalDisplayStatus(run)
 
@@ -5128,8 +5243,9 @@ function ChecklistReplacementModal({ run, profiles, coverage, onClose, onSubmit 
 
 function ChecklistGuidedRun({ run, profiles, currentUser, coverage, onClose, onUpdateItem, onComplete, onAssignReplacement, canAssignReplacement, completeRunBusy = false }) {
   const progress = checklistRunProgress(run)
-  const completedCount = (run.checklist_run_items || []).filter(itemHasAnswer).length
-  const canEdit = run.status !== "completed"
+  const completedCount = (run.checklist_run_items || []).filter(checklistRunItemIsAnswered).length
+  const summaryOnly = Boolean(run?.checklist_items_summary) || (run.checklist_run_items || []).some((item) => item.item_summary)
+  const canEdit = !summaryOnly && run.status !== "completed"
   const itemGroups = groupChecklistRunItems(run.checklist_run_items || [])
   const runMeta = getChecklistRunMeta(run.id)
   const [savingDraft, setSavingDraft] = useState(false)
@@ -5188,7 +5304,10 @@ function ChecklistGuidedRun({ run, profiles, currentUser, coverage, onClose, onU
         </p>
       )}
       <div className="checklist-big-progress"><progress value={progress} max="100" /><strong>{completedCount} de {run.checklist_run_items?.length || 0} · {progress}%</strong></div>
-      <div className="checklist-guided-items">
+      {summaryOnly ? (
+        <p className="tasks-warning" role="status">La checklist todavía no está lista para editar.</p>
+      ) : null}
+      {!summaryOnly ? <div className="checklist-guided-items">
         {itemGroups.map((group, groupIndex) => {
           const done = group.items.filter(({ item }) => itemHasAnswer(item)).length
           return (
@@ -5211,7 +5330,7 @@ function ChecklistGuidedRun({ run, profiles, currentUser, coverage, onClose, onU
             </details>
           )
         })}
-      </div>
+      </div> : null}
       {canEdit && !["cancelled"].includes(run.status) && <ChecklistManagementAlertForm run={run} />}
       {canEdit && (
         <div className="checklist-sticky-actions">
@@ -5830,8 +5949,7 @@ function emptyChecklistItem() {
 }
 
 function itemHasAnswer(item) {
-  const jsonValue = item.response_json && Object.keys(item.response_json).length > 0
-  return Boolean(item.checked || item.response_text || item.response_number != null || item.response_date || item.response_time || item.photo_url || jsonValue || item.completed_at)
+  return checklistRunItemIsAnswered(item)
 }
 
 function checklistItemWouldFail(item, draft) {
@@ -5969,10 +6087,7 @@ function groupChecklistCompliance(runs, getter) {
 }
 
 function checklistRunProgress(run) {
-  const items = run?.checklist_run_items || []
-  if (!items.length) return run?.status === "completed" ? 100 : 0
-  const done = items.filter(itemHasAnswer).length
-  return Math.round((done / items.length) * 100)
+  return checklistRunItemCounts(run).progress
 }
 
 function responsibleLabel(run, profiles) {

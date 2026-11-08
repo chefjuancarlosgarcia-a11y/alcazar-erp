@@ -1,5 +1,11 @@
 import { supabase } from "../lib/supabase"
 import {
+  CHECKLIST_RUN_DETAIL_SELECT_CORE,
+  CHECKLIST_RUN_DETAIL_SELECT_EXTENDED,
+  CHECKLIST_RUN_LIST_SELECT_CORE,
+  CHECKLIST_RUN_LIST_SELECT_EXTENDED
+} from "./checklistRunSelect"
+import {
   getChecklistOperationalDate,
   getChecklistTodayDateCandidates,
   isChecklistTemplateDueOnDate,
@@ -7,6 +13,7 @@ import {
   normalizeChecklistRunStatus,
   shouldEnsureChecklistRunForOperationalDate
 } from "../utils/checklistOperationalStatus"
+import { checklistItemHasPersistedAnswer, toChecklistRunItemSummary } from "../utils/checklistItemAnswer"
 import {
   canForceCancelCompletedTodayRun,
   canManageChecklistAssignmentDirectly,
@@ -24,9 +31,11 @@ function isPersistentItemId(id) {
 function activeTemplateItems(items) {
   return (items || []).filter((item) => item.is_active !== false)
 }
-const RUN_SELECT_CORE = "*, checklist_templates(title, description, frequency, shift_context, backup_profile_id, supervisor_profile_id), checklist_run_items(*)"
-const RUN_SELECT_EXTENDED = "*, checklist_templates(title, description, frequency, shift_context, primary_replacement_profile_id, secondary_replacement_profile_id, coverage_escalation_profile_id, backup_profile_id, auto_coverage_enabled, auto_coverage_wait_minutes, supervisor_profile_id), checklist_run_items(*)"
+const RUN_SELECT_CORE = CHECKLIST_RUN_DETAIL_SELECT_CORE
+const RUN_SELECT_EXTENDED = CHECKLIST_RUN_DETAIL_SELECT_EXTENDED
 const RUN_SELECT = RUN_SELECT_EXTENDED
+const RUN_LIST_SELECT_CORE = CHECKLIST_RUN_LIST_SELECT_CORE
+const RUN_LIST_SELECT_EXTENDED = CHECKLIST_RUN_LIST_SELECT_EXTENDED
 const INCIDENT_SELECT = "*, checklist_runs(run_date, area, checklist_templates(title)), checklist_run_items(title, response_type, checked, response_text, response_number, photo_url, comment), profiles!checklist_incidents_reported_by_fkey(full_name, username)"
 const MANAGEMENT_ALERT_SELECT = "*, checklist_runs(run_date, area, checklist_templates(title)), sender:sender_profile_id(full_name, username)"
 
@@ -80,11 +89,14 @@ function orderTemplate(template) {
   } : template
 }
 
-function orderRun(run) {
-  return run ? {
+function orderRun(run, { summary = false } = {}) {
+  if (!run) return run
+  const items = [...(run.checklist_run_items || [])].sort((a, b) => Number(a.item_order || 0) - Number(b.item_order || 0))
+  return {
     ...run,
-    checklist_run_items: [...(run.checklist_run_items || [])].sort((a, b) => Number(a.item_order || 0) - Number(b.item_order || 0))
-  } : run
+    checklist_items_summary: summary,
+    checklist_run_items: summary ? items.map(toChecklistRunItemSummary) : items
+  }
 }
 
 function templatePayload(payload) {
@@ -496,17 +508,21 @@ function buildChecklistRunsQuery(select, filters = {}) {
 }
 
 export async function getChecklistRuns(filters = {}) {
-  const extended = await buildChecklistRunsQuery(RUN_SELECT_EXTENDED, filters)
+  const extended = await buildChecklistRunsQuery(RUN_LIST_SELECT_EXTENDED, filters)
   if (!extended.error) {
-    return { data: (extended.data || []).map(orderRun), error: null, selectMode: "extended" }
+    return {
+      data: (extended.data || []).map((run) => orderRun(run, { summary: true })),
+      error: null,
+      selectMode: "list-extended"
+    }
   }
 
-  console.warn("getChecklistRuns extended select failed, retrying core select:", extended.error.message)
-  const core = await buildChecklistRunsQuery(RUN_SELECT_CORE, filters)
+  console.warn("getChecklistRuns list extended select failed, retrying summary core select:", extended.error.message)
+  const core = await buildChecklistRunsQuery(RUN_LIST_SELECT_CORE, filters)
   return {
-    data: (core.data || []).map(orderRun),
+    data: (core.data || []).map((run) => orderRun(run, { summary: true })),
     error: core.error,
-    selectMode: core.error ? "failed" : "core"
+    selectMode: core.error ? "failed" : "list-core"
   }
 }
 
@@ -737,7 +753,7 @@ function blankToNull(value) {
   return text || null
 }
 
-async function reloadChecklistRun(runId) {
+export async function reloadChecklistRun(runId) {
   const extended = await supabase.from("checklist_runs").select(RUN_SELECT_EXTENDED).eq("id", runId).single()
   if (!extended.error) return { data: orderRun(extended.data), error: null }
   const core = await supabase.from("checklist_runs").select(RUN_SELECT_CORE).eq("id", runId).single()
@@ -1076,12 +1092,11 @@ export async function completeChecklistRun(runId) {
   if (runError) return { data: null, error: runError }
 
   const missing = (run.checklist_run_items || []).filter((item) => {
-    const jsonValue = item.response_json && Object.keys(item.response_json).length > 0
-    const answeredNo = String(item.response_text || "").toLowerCase() === "no"
-    const hasValue = item.checked || item.response_text || item.response_number != null || item.response_date || item.response_time || item.photo_url || jsonValue
+    const answeredNo = String(item.response_text || "").trim().toLowerCase() === "no"
+    const hasValue = checklistItemHasPersistedAnswer(item)
     const missingRequired = item.is_required && !hasValue
-    const missingPhoto = (item.response_type === "photo" || item.requires_photo || (item.require_photo_on_no && answeredNo)) && !item.photo_url
-    const missingComment = (item.requires_comment || (item.require_comment_on_no && answeredNo)) && !item.comment
+    const missingPhoto = (item.response_type === "photo" || item.requires_photo || (item.require_photo_on_no && answeredNo)) && !String(item.photo_url || "").trim()
+    const missingComment = (item.requires_comment || (item.require_comment_on_no && answeredNo)) && !String(item.comment || "").trim()
     return missingRequired || missingPhoto || missingComment
   })
   if (missing.length) return { data: null, error: { message: "Completa los items obligatorios antes de finalizar." } }

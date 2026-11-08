@@ -1,3 +1,4 @@
+import { checklistRunItemIsAnswered } from "../../utils/checklistItemAnswer"
 import {
   getNextProcessStepToWork,
   getProcessItemTotals,
@@ -20,18 +21,7 @@ function stepItemTotals(step) {
   const run = step.run || step.checklist_run || null
   if (run?.checklist_run_items?.length) {
     const total = run.checklist_run_items.length
-    const completed = run.checklist_run_items.filter((item) => (
-      Boolean(
-        item?.checked
-        || item?.response_text
-        || item?.response_number != null
-        || item?.response_date
-        || item?.response_time
-        || item?.photo_url
-        || item?.completed_at
-        || (item?.response_json && Object.keys(item.response_json).length > 0)
-      )
-    )).length
+    const completed = run.checklist_run_items.filter(checklistRunItemIsAnswered).length
     return { completed, total }
   }
   if (run?.item_count != null || run?.completed_items != null) {

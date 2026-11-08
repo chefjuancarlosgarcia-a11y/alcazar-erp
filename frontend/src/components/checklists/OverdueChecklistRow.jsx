@@ -4,6 +4,7 @@ import {
   normalizeChecklistRunStatus
 } from "../../utils/checklistOperationalStatus"
 import { formatChecklistRunAssignee } from "../../utils/checklistRunDisplay"
+import { checklistRunItemIsAnswered } from "../../utils/checklistItemAnswer"
 import {
   formatOverdueDueTime,
   formatOverdueRunDateLabel,
@@ -15,20 +16,6 @@ const DB_STATUS_LABELS = {
   in_progress: "En progreso",
   overdue: "Vencida",
   rejected: "Devuelta"
-}
-
-function itemHasAnswer(item) {
-  const jsonValue = item?.response_json && Object.keys(item.response_json).length > 0
-  return Boolean(
-    item?.checked
-    || item?.response_text
-    || item?.response_number != null
-    || item?.response_date
-    || item?.response_time
-    || item?.photo_url
-    || jsonValue
-    || item?.completed_at
-  )
 }
 
 function overdueStatusLabel(run) {
@@ -45,7 +32,7 @@ function overdueAreaLabel(run) {
 export default function OverdueChecklistRow({ run, profiles, onOpen }) {
   const title = run?.checklist_templates?.title || "Checklist"
   const assignee = formatChecklistRunAssignee(run, profiles)
-  const { done, total } = getOverdueRunItemProgress(run, itemHasAnswer)
+  const { done, total } = getOverdueRunItemProgress(run, checklistRunItemIsAnswered)
   const progressLabel = total ? `${done}/${total}` : "—"
   const statusLabel = overdueStatusLabel(run)
 
