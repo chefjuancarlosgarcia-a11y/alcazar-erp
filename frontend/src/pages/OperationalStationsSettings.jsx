@@ -8,15 +8,23 @@ import {
   authorizeStationDevice,
   buildEnrollmentUrl,
   createStationEnrollmentToken,
+  getFloorOperationsRequireStation,
+  getOperationalStationsEnabled,
   listOperationalStationDevices,
   listOperationalStations,
   provisionOperationalStation,
   rejectAndBlockStationDevice,
   replaceStationDevice,
   revokeStationDevice,
+  setFloorOperationsRequireStation,
   updateOperationalStation,
   validateProvisionOperationalStationForm
 } from "../services/operationalStationsService"
+import { fetchOperationalStationPosEnabled } from "../services/stationPosService"
+import {
+  countActiveStationDevices,
+  floorStationEnableConfirmMessage
+} from "../utils/floorStationReadiness"
 import "./OperationalStationsSettings.css"
 
 const STATION_TYPES = [
@@ -25,6 +33,38 @@ const STATION_TYPES = [
   { id: "cash", label: "Caja" },
   { id: "production", label: "Producción" }
 ]
+
+const DEVICE_STATUS_LABELS = {
+  pending: "Pendiente de autorización",
+  authorized_waiting: "Autorizado (esperando terminal)",
+  active: "Activo",
+  blocked: "Bloqueado",
+  revoked: "Revocado",
+  replaced: "Reemplazado"
+}
+
+function isDeviceAwaitingAdminAuthorization(device, authorizedDeviceIds = new Set()) {
+  if (authorizedDeviceIds.has(device?.id)) return false
+  return device?.status === "pending"
+    && ["claimed", "pending", "unknown"].includes(device?.enrollment_token_status || "claimed")
+}
+
+function isDeviceAuthorizedWaitingTerminal(device, authorizedDeviceIds = new Set()) {
+  if (authorizedDeviceIds.has(device?.id)) {
+    return device?.status === "pending"
+  }
+  return device?.status === "pending" && device?.enrollment_token_status === "authorized"
+}
+
+function getDeviceDisplayStatus(device, authorizedDeviceIds = new Set()) {
+  if (isDeviceAuthorizedWaitingTerminal(device, authorizedDeviceIds)) {
+    return DEVICE_STATUS_LABELS.authorized_waiting
+  }
+  if (device?.status === "pending" && device?.enrollment_token_status === "claimed") {
+    return DEVICE_STATUS_LABELS.pending
+  }
+  return DEVICE_STATUS_LABELS[device?.status] || device?.status || "—"
+}
 
 const EMPTY_FORM = {
   stationCode: "",
@@ -48,6 +88,16 @@ function OperationalStationsSettings() {
   const [message, setMessage] = useState("")
   const [error, setError] = useState("")
   const [enrollmentPreview, setEnrollmentPreview] = useState(null)
+  const [authorizedDeviceIds, setAuthorizedDeviceIds] = useState(() => new Set())
+  const [floorGate, setFloorGate] = useState({
+    enabled: false,
+    available: true,
+    stationsEnabled: false,
+    stationPosEnabled: false,
+    activePosDevices: 0,
+    activeCashDevices: 0
+  })
+  const [savingGate, setSavingGate] = useState(false)
 
   const fetchOperationalData = useCallback(async () => {
     return Promise.all([
@@ -55,6 +105,26 @@ function OperationalStationsSettings() {
       listOperationalStationDevices(null, filterStatus === "all" ? null : filterStatus)
     ])
   }, [filterStatus])
+
+  const loadFloorGate = useCallback(async () => {
+    const [flag, stationsFlag, posFlag, stationsRes, devicesRes] = await Promise.all([
+      getFloorOperationsRequireStation(),
+      getOperationalStationsEnabled(),
+      fetchOperationalStationPosEnabled(),
+      listOperationalStations(),
+      listOperationalStationDevices(null, "active")
+    ])
+    const stationRows = stationsRes.error ? [] : (stationsRes.data || [])
+    const activeDevices = devicesRes.error ? [] : (devicesRes.data || [])
+    setFloorGate({
+      enabled: flag.enabled,
+      available: !flag.error,
+      stationsEnabled: stationsFlag.enabled === true,
+      stationPosEnabled: posFlag.enabled === true,
+      activePosDevices: countActiveStationDevices(stationRows, activeDevices, "pos"),
+      activeCashDevices: countActiveStationDevices(stationRows, activeDevices, "cash")
+    })
+  }, [])
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -64,8 +134,9 @@ function OperationalStationsSettings() {
     else setStations(stRes.data || [])
     if (devRes.error) setError(devRes.error.message)
     else setDevices(devRes.data || [])
+    await loadFloorGate()
     setLoading(false)
-  }, [fetchOperationalData])
+  }, [fetchOperationalData, loadFloorGate])
 
   useEffect(() => {
     if (!canManage) return undefined
@@ -78,12 +149,13 @@ function OperationalStationsSettings() {
       else setStations(stRes.data || [])
       if (devRes.error) setError(devRes.error.message)
       else setDevices(devRes.data || [])
-      setLoading(false)
+      if (!cancelled) await loadFloorGate()
+      if (!cancelled) setLoading(false)
     })()
     return () => {
       cancelled = true
     }
-  }, [canManage, fetchOperationalData])
+  }, [canManage, fetchOperationalData, loadFloorGate])
 
   useEffect(() => {
     if (!canManage) return undefined
@@ -102,9 +174,19 @@ function OperationalStationsSettings() {
   }, [canManage])
 
   const pendingDevices = useMemo(
-    () => devices.filter((d) => d.status === "pending"),
-    [devices]
+    () => devices.filter((device) => isDeviceAwaitingAdminAuthorization(device, authorizedDeviceIds)),
+    [devices, authorizedDeviceIds]
   )
+
+  const visibleDevices = useMemo(() => {
+    if (filterStatus === "pending") {
+      return devices.filter((device) => isDeviceAwaitingAdminAuthorization(device, authorizedDeviceIds))
+    }
+    if (filterStatus === "authorized_waiting") {
+      return devices.filter((device) => isDeviceAuthorizedWaitingTerminal(device, authorizedDeviceIds))
+    }
+    return devices
+  }, [devices, filterStatus, authorizedDeviceIds])
 
   const showAreaSelector =
     form.stationType === "kds" || form.stationType === "production"
@@ -145,19 +227,31 @@ function OperationalStationsSettings() {
   }
 
   async function handleAuthorize(device) {
+    if (isDeviceAuthorizedWaitingTerminal(device)) {
+      setMessage("Este dispositivo ya fue autorizado. El terminal debe completar el enrollment.")
+      return
+    }
     const label = window.prompt("Nombre del dispositivo", device.device_label || "Terminal")
     if (label === null) return
-    const code = window.prompt("Código de confirmación (6 dígitos)", device.confirmation_code || "")
-    if (code === null) return
-    const { error: fnError } = await authorizeStationDevice({
+    const confirmationCode = String(device.confirmation_code || "").trim()
+    if (!confirmationCode) {
+      setError("Este dispositivo no tiene código de confirmación.")
+      return
+    }
+    setError("")
+    setMessage("")
+    const { data, error: fnError } = await authorizeStationDevice({
       deviceId: device.id,
-      confirmationCode: code.trim(),
+      confirmationCode,
       deviceLabel: label.trim(),
       idempotencyKey: `authorize-${device.id}-${crypto.randomUUID()}`
     })
     if (fnError) return setError(fnError.message || "No se pudo autorizar.")
+    if (data?.error) return setError(data.error)
+    setAuthorizedDeviceIds((current) => new Set(current).add(device.id))
     setMessage("Dispositivo autorizado. El terminal puede completar enrollment.")
     setEnrollmentPreview(null)
+    setFilterStatus("authorized_waiting")
     refresh()
   }
 
@@ -186,6 +280,23 @@ function OperationalStationsSettings() {
     refresh()
   }
 
+  async function handleFloorGateChange(nextEnabled) {
+    if (!floorGate.available || savingGate) return
+    if (nextEnabled && !window.confirm(floorStationEnableConfirmMessage(floorGate))) return
+    setSavingGate(true)
+    setError("")
+    const result = await setFloorOperationsRequireStation(nextEnabled)
+    setSavingGate(false)
+    if (result.error) {
+      setError(result.error.message || "No se pudo guardar el control de piso.")
+      return
+    }
+    setFloorGate((current) => ({ ...current, enabled: result.enabled }))
+    setMessage(result.enabled
+      ? "Control de piso encendido. Mesero, servicio y caja ya no operan Punto de Venta ni Caja desde su usuario."
+      : "Control de piso apagado. Mesero, servicio y caja vuelven a ver Punto de Venta y Caja en su usuario.")
+  }
+
   if (!canManage) {
     return (
       <section className="erp-page-shell operational-stations-page">
@@ -209,6 +320,43 @@ function OperationalStationsSettings() {
 
       {message && <p className="operational-stations-success">{message}</p>}
       {error && <p className="operational-stations-error">{error}</p>}
+
+      <section className="erp-card operational-stations-gate">
+        <h2>Operación de piso solo en estación</h2>
+        <p className="operational-stations-muted">
+          {floorGate.enabled
+            ? "Mesero, servicio y caja solo venden y cobran en una estación enrolada, con PIN y asignación. Administración y supervisor conservan su usuario."
+            : "Mesero, servicio y caja todavía pueden vender y cobrar desde su usuario, en cualquier dispositivo."}
+        </p>
+        {floorGate.available ? (
+          <label className="operational-stations-gate-toggle">
+            <input
+              type="checkbox"
+              checked={floorGate.enabled}
+              disabled={savingGate || loading}
+              onChange={(event) => handleFloorGateChange(event.target.checked)}
+            />
+            <span>{floorGate.enabled ? "Encendido" : "Apagado"}</span>
+          </label>
+        ) : (
+          <p className="operational-stations-error">
+            Este control todavía no está en el servidor. Aplica la migración 210. Mientras tanto el acceso actual no cambia.
+          </p>
+        )}
+        {loading ? (
+          <p className="operational-stations-muted">Cargando estado de estaciones…</p>
+        ) : (
+          <ul className="operational-stations-gate-list">
+            <li>Estaciones operativas: {floorGate.stationsEnabled ? "encendidas" : "apagadas"}</li>
+            <li>POS de estación: {floorGate.stationPosEnabled ? "encendido" : "apagado"}</li>
+            <li>Dispositivos POS activos: {floorGate.activePosDevices}</li>
+            <li>Dispositivos de caja activos: {floorGate.activeCashDevices}</li>
+          </ul>
+        )}
+        <p className="operational-stations-muted">
+          El PIN y la estación de cada persona se asignan en su ficha de colaborador. Una sesión ya abierta pierde el permiso en el servidor al encender; el menú cambia al volver a cargar.
+        </p>
+      </section>
 
       <form className="erp-card erp-card--form operational-stations-form" onSubmit={handleCreateStation}>
         <h2>Crear estación</h2>
@@ -298,7 +446,8 @@ function OperationalStationsSettings() {
               setLoading(true)
             }}
           >
-            <option value="pending">Pendientes</option>
+            <option value="pending">Pendientes de autorización</option>
+            <option value="authorized_waiting">Autorizados (esperando terminal)</option>
             <option value="active">Activos</option>
             <option value="blocked">Bloqueados</option>
             <option value="revoked">Revocados</option>
@@ -307,14 +456,21 @@ function OperationalStationsSettings() {
           </select>
         </div>
         <div className="erp-card-grid">
-          {devices.map((device) => (
+          {visibleDevices.map((device) => (
             <article key={device.id} className="erp-card">
               <h3>{device.device_label || device.id.slice(0, 8)}</h3>
-              <p className="operational-stations-muted">Estado: {device.status}</p>
-              {device.confirmation_code && <p>Código: {device.confirmation_code}</p>}
+              <p className="operational-stations-muted">Estado: {getDeviceDisplayStatus(device, authorizedDeviceIds)}</p>
+              {device.confirmation_code && isDeviceAwaitingAdminAuthorization(device, authorizedDeviceIds) ? (
+                <p>Código: {device.confirmation_code}</p>
+              ) : null}
+              {isDeviceAuthorizedWaitingTerminal(device, authorizedDeviceIds) ? (
+                <p className="operational-stations-muted">
+                  El terminal debe mantener abierta la pantalla de enrollment para activarse.
+                </p>
+              ) : null}
               {device.blocked_reason && <p>Motivo: {device.blocked_reason}</p>}
               <div className="operational-stations-actions">
-                {device.status === "pending" && (
+                {isDeviceAwaitingAdminAuthorization(device, authorizedDeviceIds) && (
                   <>
                     <button type="button" className="operational-stations-primary" onClick={() => handleAuthorize(device)}>Autorizar</button>
                     <button type="button" className="operational-stations-danger" onClick={() => handleReject(device)}>Rechazar y bloquear</button>
@@ -331,7 +487,10 @@ function OperationalStationsSettings() {
           ))}
         </div>
         {!loading && pendingDevices.length === 0 && filterStatus === "pending" && (
-          <p className="operational-stations-muted">Sin dispositivos pendientes.</p>
+          <p className="operational-stations-muted">Sin dispositivos pendientes de autorización.</p>
+        )}
+        {!loading && filterStatus === "authorized_waiting" && visibleDevices.length === 0 && (
+          <p className="operational-stations-muted">Sin dispositivos autorizados esperando al terminal.</p>
         )}
       </section>
     </section>

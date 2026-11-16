@@ -8,7 +8,7 @@ import {
   logSupabaseQueryAttempt,
   logSupabaseQueryFailure
 } from "../utils/authProfileDiagnostics"
-import { MODULES, ROLE_PERMISSIONS } from "../utils/authModulePermissions"
+import { applyFloorStationGate, MODULES, ROLE_PERMISSIONS } from "../utils/authModulePermissions"
 
 const isSupabaseConfigured = Boolean(import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY)
 
@@ -74,9 +74,17 @@ export function isOperationalStationDeviceSessionCandidate(sessionUser) {
   return false
 }
 
-export function normalizeProfileToCurrentUser(profile, sessionUser) {
+async function loadFloorOperationsRequireStation() {
+  if (!supabase) return false
+  const { data, error } = await supabase.rpc("floor_operations_require_station")
+  if (error) return false
+  return data === true
+}
+
+export function normalizeProfileToCurrentUser(profile, sessionUser, options = {}) {
   if (!profile || !sessionUser) return null
   const role = resolveAuthRole(profile.role)
+  const floorOperationsRequireStation = options.floorOperationsRequireStation === true
   return {
     id: profile.id,
     username: profile.username || sessionUser.email?.split("@")[0] || "",
@@ -91,7 +99,12 @@ export function normalizeProfileToCurrentUser(profile, sessionUser) {
     area_name: profile.area_name || "",
     employeeId: profile.employee_id || "",
     status: profile.status || "active",
-    permissions: ROLE_PERMISSIONS[role] || ROLE_PERMISSIONS.colaborador,
+    permissions: applyFloorStationGate(
+      role,
+      ROLE_PERMISSIONS[role] || ROLE_PERMISSIONS.colaborador,
+      floorOperationsRequireStation
+    ),
+    floorOperationsRequireStation,
     auth: {
       isOnline: true,
       lastLogin: sessionUser.last_sign_in_at || null
@@ -159,6 +172,7 @@ export function AuthProvider({ children }) {
   const [profileError, setProfileError] = useState(isSupabaseConfigured ? "" : "Supabase no está configurado. Revisa las variables de entorno.")
   const userRef = useRef(null)
   const profileRef = useRef(null)
+  const floorOperationsRequireStationRef = useRef(false)
 
   useEffect(() => {
     userRef.current = user
@@ -303,7 +317,11 @@ export function AuthProvider({ children }) {
       return { ok: false, message: statusMessage }
     }
 
-    const currentUser = normalizeProfileToCurrentUser(data, activeSession.user)
+    const floorOperationsRequireStation = await loadFloorOperationsRequireStation()
+    floorOperationsRequireStationRef.current = floorOperationsRequireStation
+    const currentUser = normalizeProfileToCurrentUser(data, activeSession.user, {
+      floorOperationsRequireStation
+    })
     const hasChecklistAccess = await probeChecklistModuleAccess(currentUser)
     logProfileLoadOutcome({
       sourceFunction: "AuthContext.loadProfileForSession",
@@ -449,7 +467,9 @@ export function AuthProvider({ children }) {
       .select("*")
       .single()
     if (error) return { ok: false, message: "No se pudo actualizar tu información personal." }
-    const currentUser = normalizeProfileToCurrentUser(data, session.user)
+    const currentUser = normalizeProfileToCurrentUser(data, session.user, {
+      floorOperationsRequireStation: floorOperationsRequireStationRef.current
+    })
     setProfile(data)
     setUser(currentUser)
     syncLegacyUser(currentUser)

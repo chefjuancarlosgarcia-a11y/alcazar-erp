@@ -48,10 +48,30 @@ export async function listOperationalStations() {
 }
 
 export async function listOperationalStationDevices(stationId, status) {
-  return supabase.rpc("list_operational_station_devices_admin", {
+  const v2Result = await supabase.rpc("list_operational_station_devices_admin_v2", {
     p_station_id: stationId || null,
     p_status: status || null
   })
+  if (!v2Result.error) {
+    return { data: v2Result.data || [], error: null }
+  }
+
+  const legacyStatus = status === "authorized_waiting" || status === "pending" ? null : (status || null)
+  const legacyResult = await supabase.rpc("list_operational_station_devices_admin", {
+    p_station_id: stationId || null,
+    p_status: legacyStatus
+  })
+  if (legacyResult.error) {
+    return legacyResult
+  }
+
+  let rows = legacyResult.data || []
+  if (status === "pending") {
+    rows = rows.filter((device) => device.status === "pending")
+  } else if (status === "authorized_waiting") {
+    rows = []
+  }
+  return { data: rows, error: null }
 }
 
 export async function provisionOperationalStation(payload) {
@@ -116,10 +136,22 @@ export async function replaceStationDevice(deviceId, reason) {
 
 async function invokeEnroll(body, idempotencyKey) {
   const key = idempotencyKey || newIdempotencyKey("enroll")
-  return supabase.functions.invoke(ENROLL_FUNCTION, {
+  const { data, error } = await supabase.functions.invoke(ENROLL_FUNCTION, {
     body,
     headers: { "x-idempotency-key": key }
   })
+  if (error) {
+    return { data, error }
+  }
+  if (data?.error) {
+    return {
+      data,
+      error: {
+        message: typeof data.error === "string" ? data.error : "No se pudo completar la solicitud."
+      }
+    }
+  }
+  return { data, error: null }
 }
 
 export async function claimStationEnrollment({ token, fingerprint, userAgent, idempotencyKey }) {
@@ -194,4 +226,18 @@ export async function getOperationalStationDeviceContext() {
 export function buildEnrollmentUrl(token) {
   const base = typeof window !== "undefined" ? window.location.origin : ""
   return `${base}/station-enroll#token=${encodeURIComponent(token)}`
+}
+
+export async function getFloorOperationsRequireStation() {
+  const { data, error } = await supabase.rpc("floor_operations_require_station")
+  if (error) return { enabled: false, error }
+  return { enabled: data === true, error: null }
+}
+
+export async function setFloorOperationsRequireStation(enabled) {
+  const { data, error } = await supabase.rpc("set_floor_operations_require_station", {
+    p_enabled: Boolean(enabled)
+  })
+  if (error) return { enabled: false, error }
+  return { enabled: data === true, error: null }
 }
