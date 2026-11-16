@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useLocation } from "react-router-dom"
 import { useAuth } from "../context/AuthContext"
+import { humanPosBlockedByFloorStation } from "../utils/authModulePermissions"
 import useSupabaseRealtime from "../hooks/useSupabaseRealtime"
 import { useErpPerfModule } from "../hooks/useErpPerfModule"
 import { useActionGuard } from "../hooks/useActionGuard"
@@ -4394,7 +4395,9 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     setTrasladoActivo(false)
   }
 
-  const canAccessPos = stationMode || POS_ROLES.includes(user?.role)
+  const canAccessPos = stationMode || (
+    POS_ROLES.includes(user?.role) && !humanPosBlockedByFloorStation(user)
+  )
   if (!canAccessPos) {
     return <section style={pageStyle}><h1>Punto de Venta</h1><div style={errorBoxStyle}>No tienes permiso para acceder al Punto de Venta.</div></section>
   }
