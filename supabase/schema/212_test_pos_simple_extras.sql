@@ -325,6 +325,12 @@ begin
   where id = v_choice_chicken;
 
   begin
+    -- 213 allows this change while the line is draft. Mark it sent inside this
+    -- subtransaction so a sent line still rejects a catalog rewrite. The
+    -- exception rolls the status change back before send.
+    update public.pos_order_items
+    set status = 'sent_to_production'
+    where id = v_line_id;
     update public.pos_order_items
     set selected_extras = '[]'::jsonb
     where id = v_line_id;

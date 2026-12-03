@@ -1,3 +1,5 @@
+import { formatExtraChipLabel, saleExtraGroups } from "../utils/posSimpleExtras"
+
 export function PosTicketPanel({
   stationMode = false,
   mesaCargando,
@@ -30,6 +32,8 @@ export function PosTicketPanel({
   getOrderItemStatusLabel,
   getOrderItemStatusStyle,
   onChangeQuantity,
+  onToggleDraftExtra,
+  catalogItems = [],
   editingNoteLineId,
   editingNoteText,
   onStartEditNote,
@@ -187,6 +191,42 @@ export function PosTicketPanel({
                 )}
                 <span>Q{(item.precio * item.cantidad).toFixed(2)}</span>
               </div>
+
+              {(item.selected_extras || item.selectedExtras || []).map((extra) => (
+                <span className="pos-ticket-line-note" key={extra.choice_id || extra.choice_name}>
+                  Extra: {extra.choice_name || extra.choiceName}
+                </span>
+              ))}
+
+              {isDraft && onToggleDraftExtra && (
+                <div className="pos-extra-chip-row">
+                  {(item.selected_extras || item.selectedExtras || []).map((extra) => (
+                    <button
+                      key={`quitar-${extra.choice_id}`}
+                      type="button"
+                      className="pos-extra-chip active"
+                      disabled={mesaBloqueadaPorCobro}
+                      onClick={() => onToggleDraftExtra(item, extra.choice_id, true)}
+                    >
+                      Quitar {extra.choice_name || "extra"}
+                    </button>
+                  ))}
+                  {saleExtraGroups(catalogItems.find((product) => String(product.id) === String(item.productId || item.product_id)))
+                    .flatMap((group) => group.choices || [])
+                    .filter((choice) => !(item.selected_extras || item.selectedExtras || []).some((extra) => String(extra.choice_id) === String(choice.id)))
+                    .map((choice) => (
+                      <button
+                        key={`agregar-${choice.id}`}
+                        type="button"
+                        className="pos-extra-chip"
+                        disabled={mesaBloqueadaPorCobro}
+                        onClick={() => onToggleDraftExtra(item, choice.id, false)}
+                      >
+                        {formatExtraChipLabel(choice)}
+                      </button>
+                    ))}
+                </div>
+              )}
 
               {noteText && !isEditingNote && (
                 <span className="pos-ticket-line-note">{noteText}</span>

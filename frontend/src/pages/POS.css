@@ -3431,3 +3431,73 @@
     grid-template-columns: 1fr;
   }
 }
+
+.pos-extra-editor,
+.pos-extra-choice-list,
+.pos-extra-choice,
+.pos-extra-field {
+  display: grid;
+  gap: var(--erp-space-16);
+}
+
+.pos-extra-mode-row,
+.pos-extra-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--erp-space-8);
+}
+
+.pos-extra-chip {
+  min-height: 48px;
+  padding: var(--erp-space-8) var(--erp-space-16);
+  border: 1px solid var(--erp-border, #334155);
+  border-radius: var(--erp-radius-card, 12px);
+  background: var(--erp-surface-2, #1e293b);
+  color: var(--erp-text-primary, #e2e8f0);
+  text-align: left;
+}
+
+.pos-extra-chip.active {
+  border-color: #0f766e;
+  background: #12373d;
+  color: #ecfeff;
+}
+
+.pos-extra-choice {
+  padding: var(--erp-space-16);
+  border: 1px solid var(--erp-border, #334155);
+  border-radius: var(--erp-radius-card, 12px);
+}
+
+.pos-extra-field span,
+.pos-extra-amount {
+  color: var(--erp-text-secondary, #cbd5e1);
+}
+
+.pos-extra-field input,
+.pos-extra-field select,
+.pos-assignment-select select {
+  min-height: var(--erp-input-height, 48px);
+  width: 100%;
+}
+
+.pos-extra-active {
+  display: flex;
+  align-items: center;
+  gap: var(--erp-space-8);
+  min-height: 48px;
+}
+
+@media (max-width: 767px) {
+  .pos-extra-chip,
+  .pos-extra-field input,
+  .pos-extra-field select,
+  .pos-assignment-select select {
+    min-height: 52px;
+  }
+
+  .pos-extra-choice-list,
+  .pos-extra-choice {
+    grid-template-columns: 1fr;
+  }
+}
