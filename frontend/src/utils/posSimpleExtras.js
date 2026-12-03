@@ -67,6 +67,23 @@ export function saleExtraGroups(product) {
     .filter((group) => group.choices.length > 0)
 }
 
+export function productNeedsSaleConfiguration(product) {
+  const type = product?.productType || product?.product_type
+  const optionCount = Number(product?.activeOptionGroupsCount ?? product?.active_option_groups_count ?? 0)
+  const modifiers = product?.modifierOptions || product?.modifiers || []
+  const hasModifier = modifiers.some((modifier) => (
+    modifier
+    && modifier.isActive !== false
+    && modifier.is_active !== false
+  ))
+  return type === "pizza"
+    || (type === "configurable" && optionCount > 0)
+    || saleExtraGroups(product).length > 0
+    || hasModifier
+    || product?.allowKitchenNotes === true
+    || product?.allow_kitchen_notes === true
+}
+
 export function recipePortionCost(recipe) {
   if (!recipe) return null
   const yieldQty = Number(recipe.yield_quantity ?? recipe.yieldQuantity ?? 0)

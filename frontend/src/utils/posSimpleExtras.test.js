@@ -12,6 +12,7 @@ import {
   nextExtraSelections,
   orderLineDisplayName,
   previewSimpleUnitPrice,
+  productNeedsSaleConfiguration,
   recipePortionCost
 } from "./posSimpleExtras.js"
 
@@ -98,6 +99,29 @@ test("invalid recipe activation uses the server message", () => {
   const message = formatExtraActivationError({ message: "Extra sin receta valida." })
   assert.match(message, /No se puede activar el extra/)
   assert.match(message, /rendimiento mayor a cero/)
+})
+
+test("search and station catalog wait for the extra selector", () => {
+  const salad = {
+    productType: "simple",
+    extraGroups: [{
+      is_active: true,
+      choices: [{ id: "chicken", name: "Agregar pollo", price: 10, is_active: true }]
+    }]
+  }
+  assert.equal(productNeedsSaleConfiguration(salad), true)
+  assert.equal(productNeedsSaleConfiguration({ productType: "simple", extraGroups: [] }), false)
+  const search = readFileSync(resolve(root, "../components/PosProductQuickSearch.jsx"), "utf8")
+  const pos = readFileSync(resolve(root, "../pages/POS.jsx"), "utf8")
+  const station = readFileSync(resolve(root, "../services/stationPosService.js"), "utf8")
+  const migration = readFileSync(resolve(root, "../../../supabase/schema/214_station_pos_extra_groups_read.sql"), "utf8")
+  assert.match(search, /productNeedsSaleConfiguration/)
+  assert.match(pos, /abrirConfiguracionProducto\(product, quantity\)/)
+  assert.match(pos, /createPortal\(/)
+  assert.match(pos, /confirmarAgregarItem\(itemPendiente, pendingSaleQuantity\)/)
+  assert.match(station, /list_station_pos_extra_groups/)
+  assert.match(migration, /resolve_station_pos_operator_context/)
+  assert.match(migration, /revoke all on function public.list_station_pos_extra_groups/)
 })
 
 test("POS, station and KDS wire the extra helpers", () => {

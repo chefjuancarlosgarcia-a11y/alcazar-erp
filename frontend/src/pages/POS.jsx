@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import { useLocation } from "react-router-dom"
 import { useAuth } from "../context/AuthContext"
 import { humanPosBlockedByFloorStation } from "../utils/authModulePermissions"
@@ -52,6 +53,7 @@ import {
   nextExtraSelections,
   orderLineDisplayName,
   previewSimpleUnitPrice,
+  productNeedsSaleConfiguration,
   recipePortionCost,
   saleExtraGroups
 } from "../utils/posSimpleExtras"
@@ -947,6 +949,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
   const [mesaDestinoId, setMesaDestinoId] = useState("")
   const [tick, setTick] = useState(() => Date.now())
   const [itemPendiente, setItemPendiente] = useState(null)
+  const [pendingSaleQuantity, setPendingSaleQuantity] = useState(1)
   const [configuracionPendiente, setConfiguracionPendiente] = useState({ variantId: "", modifierKeys: [], customNote: "", optionSelections: {}, extraSelections: [] })
   const [editandoModificacionLineId, setEditandoModificacionLineId] = useState(null)
   const [modificacionActualTexto, setModificacionActualTexto] = useState("")
@@ -3444,9 +3447,10 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     setOrdenError(`"${item.nombre}" reactivado y listo para producción.`)
   }
 
-  function abrirConfiguracionProducto(item) {
+  function abrirConfiguracionProducto(item, quantity = 1) {
     const productType = item?.productType || item?.product_type
     const variants = getActiveProductVariants(item)
+    setPendingSaleQuantity(Math.max(1, Number(quantity) || 1))
     setItemPendiente(item)
     setConfiguracionPendiente({
       variantId: variants[0]?.id || "",
@@ -3459,12 +3463,8 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
 
   function productNeedsQuickConfiguration(item) {
     const type = item?.productType || item?.product_type
-    return type === "pizza"
+    return productNeedsSaleConfiguration(item)
       || (type === "configurable" && getActiveOptionGroupsCount(item) > 0)
-      || saleExtraGroups(item).length > 0
-      || getActiveProductModifiers(item).length > 0
-      || item?.allowKitchenNotes === true
-      || item?.allow_kitchen_notes === true
   }
 
   async function handleQuickSearchAdd(product, quantity = 1) {
@@ -3492,7 +3492,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       return false
     }
     if (productNeedsQuickConfiguration(product)) {
-      agregarAOrden(product)
+      abrirConfiguracionProducto(product, quantity)
       return true
     }
     return await confirmarAgregarItem(product, quantity)
@@ -3718,6 +3718,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     } finally {
       productAddInFlightRef.current = false
       setItemPendiente(null)
+      setPendingSaleQuantity(1)
       setConfiguracionPendiente({ variantId: "", modifierKeys: [], customNote: "", optionSelections: {}, extraSelections: [] })
     }
     if (!itemSaved) return false
@@ -5648,7 +5649,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
               </div>
             </div>
           )}
-          {itemPendiente && (
+          {itemPendiente && createPortal(
             <div className="pos-extra-selector-overlay">
               <div className="pos-extra-selector">
                 <h2 style={{ marginTop: 0 }}>Configurar producto para la orden</h2>
@@ -5819,7 +5820,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
                   />
                 ) : null}
                 <div className="pos-extra-selector__actions">
-                  <button type="button" onClick={() => confirmarAgregarItem()} style={primaryButtonStyle}>
+                  <button type="button" onClick={() => confirmarAgregarItem(itemPendiente, pendingSaleQuantity)} style={primaryButtonStyle}>
                     {(itemPendiente.productType || itemPendiente.product_type || "simple") === "simple" && saleExtraGroups(itemPendiente).length > 0
                       ? `Agregar a la orden · ${formatQuetzales(previewSimpleUnitPrice(
                         itemPendiente.precio || itemPendiente.price,
@@ -5828,10 +5829,11 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
                       ))}`
                       : "Agregar a la orden"}
                   </button>
-                  <button type="button" onClick={() => { setItemPendiente(null); setConfiguracionPendiente({ variantId: "", modifierKeys: [], customNote: "", optionSelections: {}, extraSelections: [] }) }} style={dangerButtonStyle}>Cancelar</button>
+                  <button type="button" onClick={() => { setItemPendiente(null); setPendingSaleQuantity(1); setConfiguracionPendiente({ variantId: "", modifierKeys: [], customNote: "", optionSelections: {}, extraSelections: [] }) }} style={dangerButtonStyle}>Cancelar</button>
                 </div>
               </div>
-            </div>
+            </div>,
+            document.body
           )}
           {showDeliveryModal && (
             <div style={modalOverlayStyle}>

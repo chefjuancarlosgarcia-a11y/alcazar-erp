@@ -7,6 +7,7 @@ import {
   normalizeStationPosCatalogResponse
 } from "../utils/posCatalogCanonical"
 import { attachExtraGroups, loadExtraGroupsByProduct } from "./posExtraGroupsService"
+import { mapExtraGroup } from "../utils/posSimpleExtras"
 
 const STATION_POS_DISABLED = "POS en estación no está habilitado en esta fase."
 
@@ -175,12 +176,34 @@ export async function fetchStationPosCatalog(token) {
   )
   if (error) return { data: [], error, message }
   const products = normalizeStationPosCatalogResponse(data)
-  const extras = await loadExtraGroupsByProduct(products.map((product) => product.id))
+  const productIds = products.map((product) => product.id)
+  const stationExtras = await loadStationPosExtraGroups(token, productIds)
+  const extras = stationExtras.error
+    ? await loadExtraGroupsByProduct(productIds)
+    : stationExtras
   return {
-    data: extras.error ? products : attachExtraGroups(products, extras.byProduct),
+    data: attachExtraGroups(products, extras.byProduct),
     error: null,
     message: ""
   }
+}
+
+async function loadStationPosExtraGroups(token, productIds) {
+  const ids = [...new Set((productIds || []).filter(Boolean))]
+  const byProduct = new Map()
+  if (!ids.length) return { byProduct, error: null }
+  const { data, error } = await supabase.rpc("list_station_pos_extra_groups", {
+    p_operator_session_token: token,
+    p_product_ids: ids
+  })
+  if (error) return { byProduct, error }
+  for (const row of data || []) {
+    if (!row?.product_id || !row.group) continue
+    const current = byProduct.get(row.product_id) || []
+    current.push(mapExtraGroup(row.group))
+    byProduct.set(row.product_id, current)
+  }
+  return { byProduct, error: null }
 }
 
 export async function fetchStationPosFloorLayout(token) {
