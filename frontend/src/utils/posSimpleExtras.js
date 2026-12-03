@@ -3,7 +3,7 @@ export function emptyExtraAssignment() {
 }
 
 export function emptyExtraChoice() {
-  return { id: "", name: "", price: "", recipeId: "", isActive: false }
+  return { id: "", name: "", price: "", recipeId: "", maxPortions: "1", isActive: false }
 }
 
 export function mapExtraGroup(group) {
@@ -16,6 +16,8 @@ export function mapExtraGroup(group) {
       price: Number(choice.price || 0),
       recipeId: choice.recipe_id || choice.recipeId || "",
       recipe_id: choice.recipe_id || choice.recipeId || "",
+      maxPortions: Math.max(1, Math.trunc(Number(choice.max_portions ?? choice.maxPortions ?? 1) || 1)),
+      max_portions: Math.max(1, Math.trunc(Number(choice.max_portions ?? choice.maxPortions ?? 1) || 1)),
       isActive: active,
       is_active: active,
       sortOrder: Number(choice.sort_order ?? choice.sortOrder ?? 0)
@@ -52,6 +54,7 @@ export function extraAssignmentFromProduct(product) {
       name: choice.name || "",
       price: choice.price != null && choice.price !== "" ? String(choice.price) : "",
       recipeId: choice.recipeId || choice.recipe_id || "",
+      maxPortions: String(choice.maxPortions ?? choice.max_portions ?? 1),
       isActive: choice.isActive === true || choice.is_active === true
     }))
   }
@@ -129,19 +132,87 @@ export function formatExtraChipLabel(choice) {
   return `${name} · +${formatQuetzales(choice?.price)}`
 }
 
-export function previewSimpleUnitPrice(basePrice, choices, selectedIds) {
-  const selected = new Set((selectedIds || []).map((entry) => String(entry)))
+export function extraPortionQuantity(selections, choiceId) {
+  const match = (selections || []).find((entry) => {
+    const id = entry && typeof entry === "object"
+      ? entry.choice_id || entry.choiceId || entry.id
+      : entry
+    return String(id || "") === String(choiceId || "")
+  })
+  if (!match) return 0
+  if (typeof match !== "object") return 1
+  const quantity = Math.trunc(Number(match.quantity ?? 1))
+  return Number.isInteger(quantity) && quantity > 0 ? quantity : 1
+}
+
+export function setExtraPortion(selections, choice, quantity, group) {
+  const choiceId = String(choice?.id || choice?.choice_id || "")
+  const max = Math.max(1, Math.trunc(Number(choice?.maxPortions ?? choice?.max_portions ?? 1) || 1))
+  const current = (selections || []).map((entry) => {
+    if (entry && typeof entry === "object") {
+      const id = String(entry.choice_id || entry.choiceId || entry.id || "")
+      const qty = Math.max(1, Math.trunc(Number(entry.quantity ?? 1) || 1))
+      return id ? { choice_id: id, quantity: qty } : null
+    }
+    return entry ? { choice_id: String(entry), quantity: 1 } : null
+  }).filter(Boolean)
+  const without = current.filter((entry) => entry.choice_id !== choiceId)
+  const nextQty = Math.trunc(Number(quantity))
+  if (!choiceId || !Number.isInteger(nextQty) || nextQty < 1) return without
+  const mode = group?.selectionMode || group?.selection_mode || "multiple"
+  let base = without
+  if (mode === "single") {
+    const groupChoiceIds = new Set((group?.choices || []).map((entry) => String(entry.id)))
+    base = without.filter((entry) => !groupChoiceIds.has(entry.choice_id))
+  }
+  const maxSelections = group?.maxSelections ?? group?.max_selections
+  const alreadySelected = current.some((entry) => entry.choice_id === choiceId)
+  if (
+    !alreadySelected
+    && mode !== "single"
+    && maxSelections != null
+    && Number(maxSelections) > 0
+    && base.length >= Number(maxSelections)
+  ) {
+    return current
+  }
+  return [...base, { choice_id: choiceId, quantity: Math.min(nextQty, max) }]
+}
+
+export function formatExtraPortionLabel(extra) {
+  const name = String(extra?.choice_name || extra?.choiceName || extra?.name || "extra").trim() || "extra"
+  const quantity = Math.max(1, Math.trunc(Number(extra?.quantity ?? 1) || 1))
+  if (quantity <= 1) return `Extra: ${name}`
+  return `+${quantity} porciones de ${name.toLowerCase()}`
+}
+
+export function previewSimpleUnitPrice(basePrice, choices, selected) {
+  const portions = new Map()
+  for (const entry of selected || []) {
+    if (entry && typeof entry === "object") {
+      const id = String(entry.choice_id || entry.choiceId || entry.id || "")
+      if (!id) continue
+      portions.set(id, Math.max(1, Math.trunc(Number(entry.quantity ?? 1) || 1)))
+    } else if (entry) {
+      portions.set(String(entry), 1)
+    }
+  }
   const extras = (choices || []).reduce((sum, choice) => {
-    if (!selected.has(String(choice.id))) return sum
-    return sum + Number(choice.price || 0)
+    const qty = portions.get(String(choice.id))
+    if (!qty) return sum
+    return sum + Number(choice.price || 0) * qty
   }, 0)
   return Number(basePrice || 0) + extras
 }
 
 export function extraSelectionSignature(selections) {
   return (selections || []).map((entry) => {
-    if (entry && typeof entry === "object") return String(entry.choice_id || entry.choiceId || "")
-    return String(entry || "")
+    if (entry && typeof entry === "object") {
+      const id = String(entry.choice_id || entry.choiceId || "")
+      const quantity = Math.max(1, Math.trunc(Number(entry.quantity ?? 1) || 1))
+      return id ? `${id}:${quantity}` : ""
+    }
+    return entry ? `${String(entry)}:1` : ""
   }).filter(Boolean).sort().join(",")
 }
 
@@ -167,7 +238,13 @@ export function nextExtraSelections(currentSelections, choice, group) {
 
 export function orderLineDisplayName(baseName, item) {
   const extras = item?.selectedExtras || item?.selected_extras || []
-  const names = extras.map((extra) => extra?.choice_name || extra?.choiceName).filter(Boolean)
+  const names = extras.map((extra) => {
+    const name = extra?.choice_name || extra?.choiceName
+    if (!name) return ""
+    const quantity = Math.trunc(Number(extra.quantity ?? 1) || 1)
+    if (quantity > 1) return `+${quantity} porciones de ${String(name).toLowerCase()}`
+    return name
+  }).filter(Boolean)
   if (!names.length) return baseName
   return `${baseName} · ${names.join(", ")}`
 }
@@ -179,7 +256,7 @@ export function kdsModifierLines(modifiers, notes) {
     const label = typeof modifier === "string" ? modifier : modifier?.name || ""
     if (!label || label === notes || seen.has(label)) continue
     seen.add(label)
-    lines.push(label.startsWith("Extra:") ? label : `Modificador: ${label}`)
+    lines.push(label.startsWith("Extra:") || /^\+\d+ porciones de /.test(label) ? label : `Modificador: ${label}`)
   }
   return lines
 }

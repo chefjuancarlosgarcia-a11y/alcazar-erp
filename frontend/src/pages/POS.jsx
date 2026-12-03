@@ -46,12 +46,13 @@ import {
   emptyExtraAssignment,
   emptyExtraChoice,
   extraAssignmentFromProduct,
+  extraPortionQuantity,
   extraSelectionSignature,
   formatExtraActivationError,
   formatExtraChipLabel,
   formatQuetzales,
-  nextExtraSelections,
   orderLineDisplayName,
+  setExtraPortion,
   emptyOpenTicketAllowsFirstDish,
   previewSimpleUnitPrice,
   productNeedsSaleConfiguration,
@@ -3610,12 +3611,18 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       productName = selectedVariant ? `${productToAdd.nombre} - ${formatPizzaSizeLabel(selectedVariant.size)}` : productToAdd.nombre
       if (productType === "simple") {
         const groups = saleExtraGroups(productToAdd)
-        const selectedIds = configuracionPendiente.extraSelections || []
-        extraSelections = selectedIds.map((choiceId) => ({ choice_id: choiceId }))
+        extraSelections = (configuracionPendiente.extraSelections || []).map((entry) => (
+          entry && typeof entry === "object"
+            ? {
+              choice_id: entry.choice_id || entry.choiceId || entry.id,
+              quantity: Math.max(1, Math.trunc(Number(entry.quantity || 1) || 1))
+            }
+            : { choice_id: entry, quantity: 1 }
+        )).filter((entry) => entry.choice_id)
         finalUnitPrice = previewSimpleUnitPrice(
           productToAdd.price ?? productToAdd.precio,
           groups.flatMap((group) => group.choices || []),
-          selectedIds
+          extraSelections
         )
       }
       dedupSignature = JSON.stringify(modifierLabels)
@@ -3745,16 +3752,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     return true
   }
 
-  async function handleToggleDraftExtra(item, choiceId, selected) {
-    const product = items.find((entry) => String(entry.id) === String(item.productId || item.product_id))
-    const groups = saleExtraGroups(product)
-    const group = groups.find((entry) => (entry.choices || []).some((choice) => String(choice.id) === String(choiceId)))
-      || { selection_mode: "multiple", choices: [] }
-    const next = selected
-      ? (item.selected_extras || item.selectedExtras || [])
-        .filter((extra) => String(extra.choice_id || extra.choiceId) !== String(choiceId))
-        .map((extra) => ({ choice_id: extra.choice_id || extra.choiceId }))
-      : nextExtraSelections(item.selected_extras || item.selectedExtras || [], { id: choiceId }, group)
+  async function saveDraftExtraPortions(item, next) {
     const result = await updateOrderItemExtras(item.lineId, next, item.cantidad)
     if (result.error) {
       setOrdenError(formatExtraActivationError(result.message || result.error))
@@ -3765,6 +3763,36 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     if (Number.isFinite(confirmed)) {
       setOrdenMessage(`Importe confirmado: ${formatQuetzales(confirmed)}`)
     }
+  }
+
+  function draftExtraGroup(item, choiceId) {
+    const product = items.find((entry) => String(entry.id) === String(item.productId || item.product_id))
+    const groups = saleExtraGroups(product)
+    const group = groups.find((entry) => (entry.choices || []).some((choice) => String(choice.id) === String(choiceId)))
+      || { selection_mode: "multiple", choices: [] }
+    const choice = (group.choices || []).find((entry) => String(entry.id) === String(choiceId)) || { id: choiceId }
+    return { group, choice }
+  }
+
+  async function handleToggleDraftExtra(item, choiceId, selected) {
+    const current = item.selected_extras || item.selectedExtras || []
+    const { group, choice } = draftExtraGroup(item, choiceId)
+    const next = selected
+      ? current
+        .filter((extra) => String(extra.choice_id || extra.choiceId) !== String(choiceId))
+        .map((extra) => ({
+          choice_id: extra.choice_id || extra.choiceId,
+          quantity: Math.max(1, Math.trunc(Number(extra.quantity || 1) || 1))
+        }))
+      : setExtraPortion(current, choice, 1, group)
+    await saveDraftExtraPortions(item, next)
+  }
+
+  async function handleSetDraftExtraPortion(item, extra, nextQuantity) {
+    const choiceId = extra?.choice_id || extra?.choiceId
+    const { group, choice } = draftExtraGroup(item, choiceId)
+    const next = setExtraPortion(item.selected_extras || item.selectedExtras || [], choice, nextQuantity, group)
+    await saveDraftExtraPortions(item, next)
   }
 
   async function handleChangeQuantity(lineId, delta) {
@@ -4812,6 +4840,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
                               name: choice.name || "",
                               price: choice.price != null ? String(choice.price) : "",
                               recipeId: choice.recipeId || choice.recipe_id || "",
+                              maxPortions: String(choice.maxPortions ?? choice.max_portions ?? 1),
                               isActive: choice.isActive === true || choice.is_active === true
                             }))
                           }
@@ -4840,6 +4869,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
                 )}
                 {form.extraAssignment?.mode && form.extraAssignment.mode !== "none" && (
                   <div className="pos-extra-choice-list">
+                    <p className="pos-extra-amount">El máximo de porciones de cada extra es compartido por todos los platillos que usan ese extra. El límite de opciones distintas del grupo sigue siendo independiente.</p>
                     {(form.extraAssignment.choices || []).map((choice, index) => {
                       const recipe = finalRecipes.find((entry) => String(entry.id) === String(choice.recipeId))
                       const portionCost = recipePortionCost(recipe)
@@ -4872,6 +4902,20 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
                                 <option key={entry.id} value={entry.id}>{entry.name}</option>
                               ))}
                             </select>
+                          </label>
+                          <label className="pos-extra-field">
+                            <span>Máximo de porciones</span>
+                            <input
+                              type="number"
+                              min="1"
+                              step="1"
+                              value={choice.maxPortions ?? 1}
+                              onChange={(event) => setForm((actual) => {
+                                const choices = [...(actual.extraAssignment.choices || [])]
+                                choices[index] = { ...choices[index], maxPortions: event.target.value }
+                                return { ...actual, extraAssignment: { ...actual.extraAssignment, choices } }
+                              })}
+                            />
                           </label>
                           <label className="pos-extra-field">
                             <span>Precio adicional</span>
@@ -5578,6 +5622,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
             getOrderItemInstructions={getOrderItemInstructions}
             handleChangeQuantity={handleChangeQuantity}
             handleToggleDraftExtra={handleToggleDraftExtra}
+            handleSetDraftExtraPortion={handleSetDraftExtraPortion}
             catalogItems={items}
             editandoModificacionLineId={editandoModificacionLineId}
             modificacionActualTexto={modificacionActualTexto}
@@ -5787,25 +5832,48 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
                     {saleExtraGroups(itemPendiente).map((group) => (
                       <div key={group.id || group.name}>
                         <span>{group.name}</span>
-                        <div className="pos-extra-chip-row">
+                        <div className="pos-extra-choice-list">
                           {(group.choices || []).map((choice) => {
-                            const selected = (configuracionPendiente.extraSelections || []).map(String).includes(String(choice.id))
+                            const selections = configuracionPendiente.extraSelections || []
+                            const qty = extraPortionQuantity(selections, choice.id)
+                            const maxPortions = Math.max(1, Number(choice.maxPortions || choice.max_portions || 1))
+                            const groupIds = new Set((group.choices || []).map((entry) => String(entry.id)))
+                            const distinct = selections.filter((entry) => groupIds.has(String(entry?.choice_id || entry?.choiceId || entry?.id || entry))).length
+                            const groupLimit = group.maxSelections ?? group.max_selections
+                            const blockedByGroup = qty === 0
+                              && (group.selectionMode || group.selection_mode) !== "single"
+                              && groupLimit != null
+                              && Number(groupLimit) > 0
+                              && distinct >= Number(groupLimit)
                             return (
-                              <button
-                                key={choice.id}
-                                type="button"
-                                className={`pos-extra-chip ${selected ? "active" : ""}`}
-                                onClick={() => setConfiguracionPendiente((current) => ({
-                                  ...current,
-                                  extraSelections: nextExtraSelections(
-                                    (current.extraSelections || []).map((choiceId) => ({ choice_id: choiceId })),
-                                    choice,
-                                    group
-                                  ).map((entry) => entry.choice_id)
-                                }))}
-                              >
-                                {formatExtraChipLabel(choice)}
-                              </button>
+                              <div className="pos-extra-portion" key={choice.id}>
+                                <span>{formatExtraChipLabel(choice)}</span>
+                                <div className="pos-extra-portion__controls">
+                                  <button
+                                    type="button"
+                                    aria-label={`Quitar porción de ${choice.name}`}
+                                    disabled={qty < 1}
+                                    onClick={() => setConfiguracionPendiente((current) => ({
+                                      ...current,
+                                      extraSelections: setExtraPortion(current.extraSelections || [], choice, qty - 1, group)
+                                    }))}
+                                  >
+                                    −
+                                  </button>
+                                  <strong>{qty}</strong>
+                                  <button
+                                    type="button"
+                                    aria-label={`Agregar porción de ${choice.name}`}
+                                    disabled={qty >= maxPortions || blockedByGroup}
+                                    onClick={() => setConfiguracionPendiente((current) => ({
+                                      ...current,
+                                      extraSelections: setExtraPortion(current.extraSelections || [], choice, qty + 1, group)
+                                    }))}
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              </div>
                             )
                           })}
                         </div>

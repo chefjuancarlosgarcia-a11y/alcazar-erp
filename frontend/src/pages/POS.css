@@ -3523,10 +3523,45 @@
     min-height: 52px;
   }
 
+  .pos-extra-portion__controls button {
+    min-width: 52px;
+    min-height: 52px;
+  }
+
   .pos-extra-choice-list,
   .pos-extra-choice {
     grid-template-columns: 1fr;
   }
+}
+
+.pos-extra-portion {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--erp-space-8);
+  min-width: 0;
+}
+
+.pos-extra-portion > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pos-extra-portion__controls {
+  display: flex;
+  align-items: center;
+  gap: var(--erp-space-8);
+  flex: 0 0 auto;
+}
+
+.pos-extra-portion__controls button {
+  min-width: 48px;
+  min-height: 48px;
+}
+
+.pos-extra-portion__controls strong {
+  min-width: 24px;
+  text-align: center;
 }
 
 .pos-extra-selector-overlay {

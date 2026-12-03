@@ -17,7 +17,8 @@ const GROUP_COLUMNS = `
     sort_order,
     price,
     recipe_id,
-    is_active
+    is_active,
+    max_portions
   )
 `
 
@@ -140,6 +141,7 @@ export async function saveSimpleProductExtras(productId, assignment) {
       price: Number(choice.price || 0),
       recipe_id: choice.recipeId || null,
       is_active: choice.isActive === true,
+      max_portions: Math.max(1, Math.trunc(Number(choice.maxPortions ?? choice.max_portions ?? 1) || 1)),
       sort_order: index
     }
     const saved = choice.id

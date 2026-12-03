@@ -5,9 +5,11 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { getProductSaleState } from "./posImplementationMode.js"
 import {
+  extraPortionQuantity,
   extraSelectionSignature,
   formatExtraActivationError,
   formatExtraChipLabel,
+  formatExtraPortionLabel,
   kdsModifierLines,
   nextExtraSelections,
   orderLineDisplayName,
@@ -15,6 +17,7 @@ import {
   previewSimpleUnitPrice,
   productNeedsSaleConfiguration,
   recipePortionCost,
+  setExtraPortion,
   stationExtraGroupRows
 } from "./posSimpleExtras.js"
 
@@ -29,6 +32,35 @@ test("salad extra chip shows the additional price apart from the dish", () => {
 test("recipe portion cost stays independent from the sale price", () => {
   assert.equal(recipePortionCost({ estimated_cost: 80, yield_quantity: 10, costPerPortion: 999 }), 8)
   assert.equal(recipePortionCost({ yield_quantity: 0, estimatedCost: 80 }), null)
+})
+
+test("two salads price one double chicken portion and keep the old line as one", () => {
+  const chicken = { id: "chicken", name: "Pollo", price: 9.96, maxPortions: 4 }
+  const group = { selection_mode: "multiple", max_selections: 1, choices: [chicken, { id: "bread", maxPortions: 1 }] }
+  const doubled = setExtraPortion([], chicken, 2, group)
+  assert.deepEqual(doubled, [{ choice_id: "chicken", quantity: 2 }])
+  assert.equal(extraPortionQuantity(doubled, "chicken"), 2)
+  assert.equal(setExtraPortion(doubled, chicken, 0, group).length, 0)
+  assert.equal(setExtraPortion(doubled, { id: "bread", maxPortions: 1 }, 1, group).length, 1)
+  assert.equal(setExtraPortion([{ choice_id: "chicken", quantity: 1 }], { id: "chicken", maxPortions: 1 }, 2, group)[0].quantity, 1)
+  const withChicken = Number(previewSimpleUnitPrice(65, [chicken], doubled).toFixed(2))
+  const plain = previewSimpleUnitPrice(65, [chicken], [])
+  assert.equal(withChicken, 84.92)
+  assert.equal(Number((withChicken + plain).toFixed(2)), 149.92)
+  assert.equal(formatExtraPortionLabel({ choice_name: "Pollo", quantity: 2 }), "+2 porciones de pollo")
+  assert.equal(formatExtraPortionLabel({ choice_name: "Pollo" }), "Extra: Pollo")
+  assert.deepEqual(kdsModifierLines(["+2 porciones de pollo", "Sin cebolla"], ""), [
+    "+2 porciones de pollo",
+    "Modificador: Sin cebolla"
+  ])
+  assert.notEqual(
+    extraSelectionSignature([{ choice_id: "chicken", quantity: 1 }]),
+    extraSelectionSignature([{ choice_id: "chicken", quantity: 2 }])
+  )
+  assert.equal(
+    orderLineDisplayName("Ensalada del Huerto prueba", { selected_extras: [{ choice_name: "Pollo", quantity: 2 }] }),
+    "Ensalada del Huerto prueba · +2 porciones de pollo"
+  )
 })
 
 test("two salads with different extras stay identifiable", () => {
@@ -139,6 +171,12 @@ test("search and station catalog wait for the extra selector", () => {
   assert.match(station, /list_station_pos_extra_groups/)
   assert.match(migration, /resolve_station_pos_operator_context/)
   assert.match(migration, /revoke all on function public.list_station_pos_extra_groups/)
+  assert.doesNotMatch(migration, /max_portions/)
+  const portions = readFileSync(resolve(root, "../../../supabase/schema/226_pos_extra_portions.sql"), "utf8")
+  assert.match(portions, /max_portions/)
+  assert.match(portions, /'max_portions', choice.max_portions/)
+  assert.match(pos, /El máximo de porciones de cada extra es compartido/)
+  assert.match(pos, /setExtraPortion/)
 })
 
 test("POS, station and KDS wire the extra helpers", () => {

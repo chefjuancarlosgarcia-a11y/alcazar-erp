@@ -83,6 +83,7 @@ export default function PosClassicOperation({
   getOrderItemInstructions,
   handleChangeQuantity,
   handleToggleDraftExtra,
+  handleSetDraftExtraPortion,
   editandoModificacionLineId,
   modificacionActualTexto,
   iniciarEdicionNota,
@@ -302,6 +303,7 @@ export default function PosClassicOperation({
               getOrderItemStatusStyle={getOrderItemStatusStyle}
               onChangeQuantity={handleChangeQuantity}
               onToggleDraftExtra={handleToggleDraftExtra}
+              onSetDraftExtraPortion={handleSetDraftExtraPortion}
               catalogItems={catalogItems}
               editingNoteLineId={editandoModificacionLineId}
               editingNoteText={modificacionActualTexto}
