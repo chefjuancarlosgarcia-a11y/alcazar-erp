@@ -84,6 +84,31 @@ export function productNeedsSaleConfiguration(product) {
     || product?.allow_kitchen_notes === true
 }
 
+export function emptyOpenTicketAllowsFirstDish(order) {
+  if (!order) return true
+  if (["paid", "cancelled"].includes(order.status)) return false
+  const channel = String(order.salesChannel || order.sales_channel || "dine_in").trim() || "dine_in"
+  if (channel !== "dine_in") return true
+  const items = Array.isArray(order.items) ? order.items : []
+  if (items.some((item) => item && item.status !== "cancelled")) return true
+  return items.length === 0
+}
+
+export function stationExtraGroupRows(payload) {
+  let data = payload
+  if (typeof data === "string") {
+    try {
+      data = JSON.parse(data)
+    } catch {
+      return []
+    }
+  }
+  if (!data) return []
+  if (Array.isArray(data)) return data
+  if (data.product_id && data.group) return [data]
+  return []
+}
+
 export function recipePortionCost(recipe) {
   if (!recipe) return null
   const yieldQty = Number(recipe.yield_quantity ?? recipe.yieldQuantity ?? 0)

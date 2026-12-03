@@ -13,7 +13,7 @@ create or replace function public.list_station_pos_extra_groups(
 )
 returns jsonb
 language plpgsql
-stable
+volatile
 security definer
 set search_path = ''
 as $$

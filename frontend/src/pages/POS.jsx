@@ -52,6 +52,7 @@ import {
   formatQuetzales,
   nextExtraSelections,
   orderLineDisplayName,
+  emptyOpenTicketAllowsFirstDish,
   previewSimpleUnitPrice,
   productNeedsSaleConfiguration,
   recipePortionCost,
@@ -3495,7 +3496,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       setOrdenError("Esta mesa está en proceso de cobro. Devuelve la precuenta antes de agregar productos.")
       return false
     }
-    if (posOrderIsZombieOpen(currentOrder)) {
+    if (!emptyOpenTicketAllowsFirstDish(currentOrder)) {
       setOrdenError("Mesa pendiente de cierre. Libera el servicio anterior antes de agregar productos.")
       return false
     }
@@ -3525,7 +3526,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       setOrdenError("Esta mesa está en proceso de cobro. Devuelve la precuenta antes de agregar productos.")
       return
     }
-    if (posOrderIsZombieOpen(currentOrder)) {
+    if (!emptyOpenTicketAllowsFirstDish(currentOrder)) {
       setOrdenError("Mesa pendiente de cierre. Libera el servicio anterior antes de agregar productos.")
       return
     }
@@ -3552,7 +3553,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       setOrdenError("Selecciona una mesa o tipo de orden antes de agregar productos.")
       return false
     }
-    if (posOrderIsZombieOpen(currentOrder)) {
+    if (!emptyOpenTicketAllowsFirstDish(currentOrder)) {
       setOrdenError("Mesa pendiente de cierre. Libera el servicio anterior antes de agregar productos.")
       return false
     }

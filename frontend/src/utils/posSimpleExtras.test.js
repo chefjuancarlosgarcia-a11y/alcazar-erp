@@ -11,9 +11,11 @@ import {
   kdsModifierLines,
   nextExtraSelections,
   orderLineDisplayName,
+  emptyOpenTicketAllowsFirstDish,
   previewSimpleUnitPrice,
   productNeedsSaleConfiguration,
-  recipePortionCost
+  recipePortionCost,
+  stationExtraGroupRows
 } from "./posSimpleExtras.js"
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -99,6 +101,21 @@ test("invalid recipe activation uses the server message", () => {
   const message = formatExtraActivationError({ message: "Extra sin receta valida." })
   assert.match(message, /No se puede activar el extra/)
   assert.match(message, /rendimiento mayor a cero/)
+})
+
+test("an empty station ticket can open the extra selector", () => {
+  assert.equal(emptyOpenTicketAllowsFirstDish(null), true)
+  assert.equal(emptyOpenTicketAllowsFirstDish({ status: "open", sales_channel: "dine_in", items: [] }), true)
+  assert.equal(emptyOpenTicketAllowsFirstDish({
+    status: "open",
+    sales_channel: "dine_in",
+    items: [{ status: "cancelled" }]
+  }), false)
+  const rows = stationExtraGroupRows(JSON.stringify([
+    { product_id: "salad", group: { name: "Pollo Extra" } }
+  ]))
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].group.name, "Pollo Extra")
 })
 
 test("search and station catalog wait for the extra selector", () => {
