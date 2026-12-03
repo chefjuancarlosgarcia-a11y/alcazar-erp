@@ -3427,6 +3427,18 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .pos-ticket-actions-sticky {
+    position: static;
+  }
+
+  .pos-current-order {
+    position: static !important;
+    top: auto !important;
+    bottom: auto;
+    z-index: auto;
+    max-height: none;
+  }
+
   .pos-classic-footer {
     grid-template-columns: 1fr;
   }

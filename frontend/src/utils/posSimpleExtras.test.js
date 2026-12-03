@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
+import { getProductSaleState } from "./posImplementationMode.js"
 import {
   extraSelectionSignature,
   formatExtraActivationError,
@@ -56,6 +57,41 @@ test("KDS prints the extra once and keeps other modifiers labeled", () => {
     "[Para: Ana]"
   )
   assert.deepEqual(lines, ["Extra: Agregar pollo", "Modificador: Sin cebolla"])
+})
+
+test("station sale loads official recipes and shows one blocker", () => {
+  const pos = readFileSync(resolve(root, "../pages/POS.jsx"), "utf8")
+  assert.equal((pos.match(/getActiveRecipes\(\)/g) || []).length, 3)
+  const blocked = getProductSaleState(
+    { inventoryTrackingEnabled: true },
+    {
+      active: true,
+      productType: "simple",
+      area: { id: "cocina" },
+      category: { id: "entradas" },
+      productionReady: false,
+      issues: ["Sin receta válida"],
+      testItem: false
+    },
+    "strict"
+  )
+  assert.equal(blocked.saleAllowed, false)
+  assert.deepEqual(blocked.issues, ["Sin receta válida"])
+  const ready = getProductSaleState(
+    { inventoryTrackingEnabled: true },
+    {
+      active: true,
+      productType: "simple",
+      area: { id: "cocina" },
+      category: { id: "entradas" },
+      productionReady: true,
+      issues: [],
+      recipe: { id: "base", active: true, links: [{ pos_product_id: "ensalada" }] },
+      testItem: false
+    },
+    "strict"
+  )
+  assert.equal(ready.saleAllowed, true)
 })
 
 test("invalid recipe activation uses the server message", () => {

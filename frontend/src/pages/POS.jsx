@@ -1281,8 +1281,14 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       setPosCategories([])
       invalidatePOSProductsCache()
 
-      stationPosPort.fetchCatalog().then(({ data, error, message }) => {
+      Promise.all([
+        stationPosPort.fetchCatalog(),
+        getActiveRecipes()
+      ]).then(([catalogResult, recipesResult]) => {
         if (!mounted) return
+        if (recipesResult.error) setStandardRecipes([])
+        else setStandardRecipes(recipesResult.data || [])
+        const { data, error, message } = catalogResult
         if (error) {
           setOrdenError(message || `No se pudo cargar el catálogo POS estación: ${error.message || error}`)
           setStationCatalogLoadFailed(true)
@@ -1292,10 +1298,12 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
           setStationCatalogEmpty(true)
           setItems([])
           setPosCategories([])
+          if (recipesResult.error) setOrdenError("No se pudieron cargar las recetas oficiales desde Supabase.")
         } else {
           setItems(data || [])
           setProductionAreas(deriveProductionAreasFromCatalogProducts(data || []))
           setPosCategories(buildStationCategoriesFromCatalogProducts(data || [], DEFAULT_POS_CATEGORIES))
+          if (recipesResult.error) setOrdenError("No se pudieron cargar las recetas oficiales desde Supabase.")
         }
         setItemsLoading(false)
       })
@@ -1455,7 +1463,13 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     setStationCatalogLoadFailed(false)
     setStationCatalogEmpty(false)
     setOrdenError("")
-    const { data, error, message } = await stationPosPort.fetchCatalog()
+    const [catalogResult, recipesResult] = await Promise.all([
+      stationPosPort.fetchCatalog(),
+      getActiveRecipes()
+    ])
+    if (recipesResult.error) setStandardRecipes([])
+    else setStandardRecipes(recipesResult.data || [])
+    const { data, error, message } = catalogResult
     if (error) {
       setOrdenError(message || `No se pudo cargar el catálogo POS estación: ${error.message || error}`)
       setStationCatalogLoadFailed(true)
@@ -1465,10 +1479,12 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       setStationCatalogEmpty(true)
       setItems([])
       setPosCategories([])
+      if (recipesResult.error) setOrdenError("No se pudieron cargar las recetas oficiales desde Supabase.")
     } else {
       setItems(data || [])
       setProductionAreas(deriveProductionAreasFromCatalogProducts(data || []))
       setPosCategories(buildStationCategoriesFromCatalogProducts(data || [], DEFAULT_POS_CATEGORIES))
+      if (recipesResult.error) setOrdenError("No se pudieron cargar las recetas oficiales desde Supabase.")
     }
     setItemsLoading(false)
   }, [stationMode, stationPosPort])
