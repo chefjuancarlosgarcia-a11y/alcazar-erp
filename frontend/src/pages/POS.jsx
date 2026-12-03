@@ -5649,8 +5649,8 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
             </div>
           )}
           {itemPendiente && (
-            <div style={modalOverlayStyle}>
-              <div style={modifierModalStyle}>
+            <div className="pos-extra-selector-overlay">
+              <div className="pos-extra-selector">
                 <h2 style={{ marginTop: 0 }}>Configurar producto para la orden</h2>
                 <div style={modifierDishHeaderStyle}>
                   {itemPendiente.imagen && <img src={itemPendiente.imagen} alt={itemPendiente.nombre} style={modifierDishImageStyle} />}
@@ -5818,7 +5818,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
                     style={textAreaStyle}
                   />
                 ) : null}
-                <div style={buttonRowStyle}>
+                <div className="pos-extra-selector__actions">
                   <button type="button" onClick={() => confirmarAgregarItem()} style={primaryButtonStyle}>
                     {(itemPendiente.productType || itemPendiente.product_type || "simple") === "simple" && saleExtraGroups(itemPendiente).length > 0
                       ? `Agregar a la orden · ${formatQuetzales(previewSimpleUnitPrice(
