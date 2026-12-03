@@ -76,6 +76,37 @@
   color: #fff;
 }
 
+.operational-stations-gate {
+  display: flex;
+  flex-direction: column;
+  gap: var(--erp-space-16);
+}
+
+.operational-stations-gate h2 {
+  margin: 0;
+}
+
+.operational-stations-gate-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--erp-space-16);
+  min-height: var(--erp-btn-height);
+  font-weight: 700;
+}
+
+.operational-stations-gate-toggle input {
+  width: 24px;
+  height: 24px;
+}
+
+.operational-stations-gate-list {
+  margin: 0;
+  padding-left: var(--erp-space-24);
+  display: flex;
+  flex-direction: column;
+  gap: var(--erp-space-8);
+}
+
 .operational-stations-code {
   display: block;
   word-break: break-all;

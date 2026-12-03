@@ -17,6 +17,7 @@ import {
   validateConfigurableCatalogForm
 } from "../utils/posConfigurableProduct"
 import { mapPOSProductFromSupabase } from "../utils/posCatalogCanonical"
+import { loadExtraGroupsByProduct } from "./posExtraGroupsService"
 
 export { mapPOSProductFromSupabase } from "../utils/posCatalogCanonical"
 
@@ -384,12 +385,15 @@ async function loadCatalogChildren(productIds) {
     ...group,
     choices: choicesByGroup.get(group.id) || []
   }))
+  const extras = await loadExtraGroupsByProduct(productIds)
+  if (extras.error && !isMissingRelationError(extras.error)) return { error: extras.error }
 
   return {
     error: null,
     variantsByProduct: groupRowsByKey(variantsResult.data, "product_id"),
     modifiersByProduct: groupRowsByKey(modifiersResult.data, "product_id"),
-    groupsByProduct: groupRowsByKey(groupsWithChoices, "product_id")
+    groupsByProduct: groupRowsByKey(groupsWithChoices, "product_id"),
+    extrasByProduct: extras.byProduct
   }
 }
 
@@ -398,7 +402,8 @@ function mergeCatalogProducts(products, children) {
     ...product,
     variants: children.variantsByProduct.get(product.id) || [],
     modifier_options: children.modifiersByProduct.get(product.id) || [],
-    option_groups: children.groupsByProduct.get(product.id) || []
+    option_groups: children.groupsByProduct.get(product.id) || [],
+    extra_groups: children.extrasByProduct?.get(product.id) || []
   }))
 }
 

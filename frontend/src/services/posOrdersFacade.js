@@ -55,3 +55,4 @@ export const sendOrderToProduction = (...args) => call("sendOrderToProduction", 
 export const updateOrderSalesChannel = (...args) => call("updateOrderSalesChannel", ...args)
 export const updateOrderItemNotes = (...args) => call("updateOrderItemNotes", ...args)
 export const updateOrderItemQuantity = (...args) => call("updateOrderItemQuantity", ...args)
+export const updateOrderItemExtras = (...args) => call("updateOrderItemExtras", ...args)
