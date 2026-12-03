@@ -58,6 +58,14 @@ import {
   saleExtraGroups
 } from "../utils/posSimpleExtras"
 import { listPosExtraGroups, saveSimpleProductExtras } from "../services/posExtraGroupsService"
+import {
+  deletePosFloorTable,
+  deletePosFloorZone,
+  getPosFloorLayout,
+  migrateLocalFloorLayout,
+  sanitizeManualTableStatus,
+  savePosFloorLayout
+} from "../services/posFloorPlanService"
 import { createStockRequisition } from "../utils/posProduction"
 import { createPreBillFromPOSOrder, createSplitBill, printPreBill as markPreBillPrinted, sendPreBillToCashier } from "../utils/cashier"
 import { getProductionAreas } from "../services/areasService"
