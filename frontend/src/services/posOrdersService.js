@@ -29,6 +29,8 @@ function mapOrderItem(row) {
     selectedSize: row.selected_size || "",
     selectedOptions: row.selected_options || [],
     selected_options: row.selected_options || [],
+    selectedExtras: row.selected_extras || [],
+    selected_extras: row.selected_extras || [],
     modificaciones: row.notes || "",
     modifiers: row.modifiers || []
   }
@@ -421,6 +423,7 @@ export async function addItemToOrder(orderId, product, quantity = 1, notesOrOpti
       notes: options.notes || null,
       modifiers,
       selected_options: selectedOptions,
+      selected_extras: Array.isArray(options.extraSelections) ? options.extraSelections : [],
       product_variant_id: options.productVariantId || null,
       product_variant_name: options.productVariantName || null,
       selected_size: options.selectedSize || null
@@ -476,6 +479,21 @@ export async function clearDraftItems(orderId) {
     "limpiar productos nuevos POS"
   )
   return { data: Number(data || 0), error }
+}
+
+export async function updateOrderItemExtras(itemId, selections) {
+  const { data, error } = await withTimeout(
+    supabase.from("pos_order_items").update({
+      selected_extras: Array.isArray(selections) ? selections : []
+    }).eq("id", itemId).eq("status", "draft").select().single(),
+    10000,
+    "actualizar extras POS"
+  )
+  return {
+    data: mapOrderItem(data),
+    error,
+    message: error ? formatSupabaseError(error) : ""
+  }
 }
 
 export async function updateOrderItemNotes(itemId, notes) {

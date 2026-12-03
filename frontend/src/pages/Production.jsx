@@ -14,6 +14,7 @@ import {
   requestKDSAreaAssignment
 } from "../utils/kds"
 import { normalizeProductionArea } from "../utils/posProduction"
+import { kdsModifierLines } from "../utils/posSimpleExtras"
 import ProductionBackButton from "../components/production/ProductionBackButton"
 import { resolveUserProductionAreaIds } from "../services/productionAreasService"
 import {
@@ -501,7 +502,7 @@ function TicketCard({ ticket, isNew = false, onTransition, onProblem, onCancel }
           <div key={item.id}>
             <strong>{item.quantity} x {item.productName}</strong>
             {item.notes && <p>Nota: {item.notes}</p>}
-            {item.modifiers.filter((note) => note !== item.notes).map((modifier) => <p key={modifier}>Modificador: {modifier}</p>)}
+            {kdsModifierLines(item.modifiers, item.notes).map((line) => <p key={line}>{line}</p>)}
           </div>
         ))}
       </div>

@@ -2,6 +2,7 @@
  * Canonical POS sale-product DTO consumed by POS.jsx, PosClassicOperation, PosProductGrid, ticket flows.
  * Human catalog rows and station RPC rows normalize to the same shape via mapPOSProductFromSupabase.
  */
+import { mapExtraGroupsFromRows } from "./posSimpleExtras"
 
 export function mapVariantFromSupabase(variant) {
   if (!variant) return null
@@ -144,6 +145,8 @@ export function mapPOSProductFromSupabase(row) {
     modifierGroups: modifierOptions,
     optionGroups,
     option_groups: optionGroups,
+    extraGroups: mapExtraGroupsFromRows(row.extra_groups || row.extraGroups || []),
+    extra_groups: mapExtraGroupsFromRows(row.extra_groups || row.extraGroups || []),
     optionGroupsHydrated: true,
     optionSelections: row.optionSelections || row.option_selections || {},
     sort_order: row.sort_order,
