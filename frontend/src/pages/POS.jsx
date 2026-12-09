@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import { useLocation } from "react-router-dom"
 import { useAuth } from "../context/AuthContext"
+import { humanPosBlockedByFloorStation } from "../utils/authModulePermissions"
 import useSupabaseRealtime from "../hooks/useSupabaseRealtime"
 import { useErpPerfModule } from "../hooks/useErpPerfModule"
 import { useActionGuard } from "../hooks/useActionGuard"
@@ -40,6 +42,32 @@ import {
   validateConfigurableCatalogForm,
   validateConfigurableSaleSelections
 } from "../utils/posConfigurableProduct"
+import {
+  emptyExtraAssignment,
+  emptyExtraChoice,
+  extraAssignmentFromProduct,
+  extraPortionQuantity,
+  extraSelectionSignature,
+  formatExtraActivationError,
+  formatExtraChipLabel,
+  formatQuetzales,
+  orderLineDisplayName,
+  setExtraPortion,
+  emptyOpenTicketAllowsFirstDish,
+  previewSimpleUnitPrice,
+  productNeedsSaleConfiguration,
+  recipePortionCost,
+  saleExtraGroups
+} from "../utils/posSimpleExtras"
+import { listPosExtraGroups, saveSimpleProductExtras } from "../services/posExtraGroupsService"
+import {
+  deletePosFloorTable,
+  deletePosFloorZone,
+  getPosFloorLayout,
+  migrateLocalFloorLayout,
+  sanitizeManualTableStatus,
+  savePosFloorLayout
+} from "../services/posFloorPlanService"
 import { createStockRequisition } from "../utils/posProduction"
 import { createPreBillFromPOSOrder, createSplitBill, printPreBill as markPreBillPrinted, sendPreBillToCashier } from "../utils/cashier"
 import { getProductionAreas } from "../services/areasService"
@@ -96,7 +124,8 @@ import {
   sendOrderToProduction,
   updateOrderSalesChannel,
   updateOrderItemNotes,
-  updateOrderItemQuantity
+  updateOrderItemQuantity,
+  updateOrderItemExtras
 } from "../services/posOrdersFacade"
 import { normalizeStationPosError, stationPosErrorMessage } from "../utils/normalizeStationPosError"
 import { usePosOrdersPort } from "../services/posOrdersPortContext"
@@ -381,8 +410,10 @@ function getOrderItemInstructions(notes) {
 function getOrderItemDisplayName(item) {
   const baseName = item?.nombre || item?.productName || "Producto"
   const variantName = item?.productVariantName || item?.selectedSize || ""
-  if (!variantName) return baseName
-  return baseName.toLowerCase().includes(String(variantName).toLowerCase()) ? baseName : `${baseName} - ${variantName}`
+  const withVariant = !variantName || baseName.toLowerCase().includes(String(variantName).toLowerCase())
+    ? baseName
+    : `${baseName} - ${variantName}`
+  return orderLineDisplayName(withVariant, item)
 }
 
 function getOrderItemModifierLines(item) {
@@ -525,6 +556,7 @@ const emptyItemForm = {
   allowKitchenNotes: false,
   modifierNotesPlaceholder: "Ej. sin cebolla, bien tostada, cortar en 8.",
   modifiers: [],
+  extraAssignment: emptyExtraAssignment(),
   optionGroups: [createEmptyOptionGroup()],
   variants: PIZZA_VARIANT_OPTIONS.map((option) => createEmptyPizzaVariant(option.size, option.label))
 }
@@ -838,6 +870,16 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
   const [catalogFeedbackTone, setCatalogFeedbackTone] = useState("success")
   const [migrationProgress, setMigrationProgress] = useState(null)
   const [form, setForm] = useState(emptyItemForm)
+  const [reusableExtraGroups, setReusableExtraGroups] = useState([])
+  const formProductTypeForExtras = form.productType || form.product_type || "simple"
+  useEffect(() => {
+    if (!mostrarFormulario || formProductTypeForExtras !== "simple") return undefined
+    let cancelled = false
+    listPosExtraGroups().then((result) => {
+      if (!cancelled && !result.error) setReusableExtraGroups(result.data || [])
+    })
+    return () => { cancelled = true }
+  }, [mostrarFormulario, formProductTypeForExtras])
   const [editandoId, setEditandoId] = useState(null)
   const [errores, setErrores] = useState({})
   const [savingCatalogItem, setSavingCatalogItem] = useState(false)
@@ -917,7 +959,8 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
   const [mesaDestinoId, setMesaDestinoId] = useState("")
   const [tick, setTick] = useState(() => Date.now())
   const [itemPendiente, setItemPendiente] = useState(null)
-  const [configuracionPendiente, setConfiguracionPendiente] = useState({ variantId: "", modifierKeys: [], customNote: "", optionSelections: {} })
+  const [pendingSaleQuantity, setPendingSaleQuantity] = useState(1)
+  const [configuracionPendiente, setConfiguracionPendiente] = useState({ variantId: "", modifierKeys: [], customNote: "", optionSelections: {}, extraSelections: [] })
   const [editandoModificacionLineId, setEditandoModificacionLineId] = useState(null)
   const [modificacionActualTexto, setModificacionActualTexto] = useState("")
   const [edicionEnviada, setEdicionEnviada] = useState(null)
@@ -1251,8 +1294,14 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       setPosCategories([])
       invalidatePOSProductsCache()
 
-      stationPosPort.fetchCatalog().then(({ data, error, message }) => {
+      Promise.all([
+        stationPosPort.fetchCatalog(),
+        getActiveRecipes()
+      ]).then(([catalogResult, recipesResult]) => {
         if (!mounted) return
+        if (recipesResult.error) setStandardRecipes([])
+        else setStandardRecipes(recipesResult.data || [])
+        const { data, error, message } = catalogResult
         if (error) {
           setOrdenError(message || `No se pudo cargar el catálogo POS estación: ${error.message || error}`)
           setStationCatalogLoadFailed(true)
@@ -1262,10 +1311,12 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
           setStationCatalogEmpty(true)
           setItems([])
           setPosCategories([])
+          if (recipesResult.error) setOrdenError("No se pudieron cargar las recetas oficiales desde Supabase.")
         } else {
           setItems(data || [])
           setProductionAreas(deriveProductionAreasFromCatalogProducts(data || []))
           setPosCategories(buildStationCategoriesFromCatalogProducts(data || [], DEFAULT_POS_CATEGORIES))
+          if (recipesResult.error) setOrdenError("No se pudieron cargar las recetas oficiales desde Supabase.")
         }
         setItemsLoading(false)
       })
@@ -1425,7 +1476,13 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     setStationCatalogLoadFailed(false)
     setStationCatalogEmpty(false)
     setOrdenError("")
-    const { data, error, message } = await stationPosPort.fetchCatalog()
+    const [catalogResult, recipesResult] = await Promise.all([
+      stationPosPort.fetchCatalog(),
+      getActiveRecipes()
+    ])
+    if (recipesResult.error) setStandardRecipes([])
+    else setStandardRecipes(recipesResult.data || [])
+    const { data, error, message } = catalogResult
     if (error) {
       setOrdenError(message || `No se pudo cargar el catálogo POS estación: ${error.message || error}`)
       setStationCatalogLoadFailed(true)
@@ -1435,10 +1492,12 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       setStationCatalogEmpty(true)
       setItems([])
       setPosCategories([])
+      if (recipesResult.error) setOrdenError("No se pudieron cargar las recetas oficiales desde Supabase.")
     } else {
       setItems(data || [])
       setProductionAreas(deriveProductionAreasFromCatalogProducts(data || []))
       setPosCategories(buildStationCategoriesFromCatalogProducts(data || [], DEFAULT_POS_CATEGORIES))
+      if (recipesResult.error) setOrdenError("No se pudieron cargar las recetas oficiales desde Supabase.")
     }
     setItemsLoading(false)
   }, [stationMode, stationPosPort])
@@ -3116,6 +3175,18 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       return
     }
     const savedProduct = savedResult.data
+      if ((form.productType || form.product_type || "simple") === "simple") {
+        const extrasResult = await saveSimpleProductExtras(savedProduct.id, form.extraAssignment || emptyExtraAssignment())
+        if (extrasResult.error) {
+          const extrasMessage = formatExtraActivationError(extrasResult.error)
+          setErrores((actuales) => ({ ...actuales, extras: extrasMessage }))
+          setCatalogSaveMessage({ tone: "error", text: extrasMessage })
+          setCatalogFeedbackTone("error")
+          showToast(extrasMessage, "error", 7000)
+          invalidatePOSProductsCache()
+          return
+        }
+      }
 
       if (savedResult.verify?.data?.ok === false) {
         showToast(
@@ -3221,6 +3292,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       modifiers: (item.modifierOptions || item.modifiers || []).length
         ? (item.modifierOptions || item.modifiers || []).map(normalizeModifierDraft)
           : [],
+      extraAssignment: extraAssignmentFromProduct(item),
       optionGroups: (item.optionGroups || item.option_groups || []).length
         ? (item.optionGroups || item.option_groups || []).map(normalizeOptionGroupDraft)
         : productType === "configurable"
@@ -3385,25 +3457,24 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     setOrdenError(`"${item.nombre}" reactivado y listo para producción.`)
   }
 
-  function abrirConfiguracionProducto(item) {
+  function abrirConfiguracionProducto(item, quantity = 1) {
     const productType = item?.productType || item?.product_type
     const variants = getActiveProductVariants(item)
+    setPendingSaleQuantity(Math.max(1, Number(quantity) || 1))
     setItemPendiente(item)
     setConfiguracionPendiente({
       variantId: variants[0]?.id || "",
       modifierKeys: [],
       customNote: "",
-      optionSelections: productType === "configurable" ? buildDefaultOptionSelections(item) : {}
+      optionSelections: productType === "configurable" ? buildDefaultOptionSelections(item) : {},
+      extraSelections: []
     })
   }
 
   function productNeedsQuickConfiguration(item) {
     const type = item?.productType || item?.product_type
-    return type === "pizza"
+    return productNeedsSaleConfiguration(item)
       || (type === "configurable" && getActiveOptionGroupsCount(item) > 0)
-      || getActiveProductModifiers(item).length > 0
-      || item?.allowKitchenNotes === true
-      || item?.allow_kitchen_notes === true
   }
 
   async function handleQuickSearchAdd(product, quantity = 1) {
@@ -3426,12 +3497,12 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       setOrdenError("Esta mesa está en proceso de cobro. Devuelve la precuenta antes de agregar productos.")
       return false
     }
-    if (posOrderIsZombieOpen(currentOrder)) {
+    if (!emptyOpenTicketAllowsFirstDish(currentOrder)) {
       setOrdenError("Mesa pendiente de cierre. Libera el servicio anterior antes de agregar productos.")
       return false
     }
     if (productNeedsQuickConfiguration(product)) {
-      agregarAOrden(product)
+      abrirConfiguracionProducto(product, quantity)
       return true
     }
     return await confirmarAgregarItem(product, quantity)
@@ -3456,7 +3527,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       setOrdenError("Esta mesa está en proceso de cobro. Devuelve la precuenta antes de agregar productos.")
       return
     }
-    if (posOrderIsZombieOpen(currentOrder)) {
+    if (!emptyOpenTicketAllowsFirstDish(currentOrder)) {
       setOrdenError("Mesa pendiente de cierre. Libera el servicio anterior antes de agregar productos.")
       return
     }
@@ -3483,7 +3554,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       setOrdenError("Selecciona una mesa o tipo de orden antes de agregar productos.")
       return false
     }
-    if (posOrderIsZombieOpen(currentOrder)) {
+    if (!emptyOpenTicketAllowsFirstDish(currentOrder)) {
       setOrdenError("Mesa pendiente de cierre. Libera el servicio anterior antes de agregar productos.")
       return false
     }
@@ -3500,6 +3571,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     let selectedOptions = []
     let modifierLabels = []
     let modifierIds = []
+    let extraSelections = []
     let finalUnitPrice = Number(productToAdd.price ?? productToAdd.precio ?? 0)
     let effectiveRecipeId = productRecipeId(productToAdd)
     let effectiveAreaId = productProductionAreaId(productToAdd)
@@ -3537,6 +3609,22 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       effectiveAreaId = selectedVariant?.productionAreaId || selectedVariant?.production_area_id || effectiveAreaId
       selectedSize = selectedVariant?.size || ""
       productName = selectedVariant ? `${productToAdd.nombre} - ${formatPizzaSizeLabel(selectedVariant.size)}` : productToAdd.nombre
+      if (productType === "simple") {
+        const groups = saleExtraGroups(productToAdd)
+        extraSelections = (configuracionPendiente.extraSelections || []).map((entry) => (
+          entry && typeof entry === "object"
+            ? {
+              choice_id: entry.choice_id || entry.choiceId || entry.id,
+              quantity: Math.max(1, Math.trunc(Number(entry.quantity || 1) || 1))
+            }
+            : { choice_id: entry, quantity: 1 }
+        )).filter((entry) => entry.choice_id)
+        finalUnitPrice = previewSimpleUnitPrice(
+          productToAdd.price ?? productToAdd.precio,
+          groups.flatMap((group) => group.choices || []),
+          extraSelections
+        )
+      }
       dedupSignature = JSON.stringify(modifierLabels)
     }
 
@@ -3606,6 +3694,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
         && (productType === "configurable"
           ? optionSelectionsSignature(ordenItem.selectedOptions || ordenItem.selected_options || []) === dedupSignature
           : JSON.stringify((ordenItem.modifiers || []).filter((entry) => !String(entry || "").startsWith("[Para: "))) === dedupSignature)
+        && extraSelectionSignature(ordenItem.selected_extras || ordenItem.selectedExtras) === extraSelectionSignature(extraSelections)
         && ordenItem.status === "draft"
       )
       if (existe) {
@@ -3625,6 +3714,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
           modifiers: modifierLabels,
           modifierIds: productType === "pizza" ? modifierIds : [],
           selectedOptions,
+          extraSelections,
           unitPrice: finalUnitPrice,
           recipeId: effectiveRecipeId,
           productionAreaId: effectiveAreaId,
@@ -3644,7 +3734,8 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     } finally {
       productAddInFlightRef.current = false
       setItemPendiente(null)
-      setConfiguracionPendiente({ variantId: "", modifierKeys: [], customNote: "", optionSelections: {} })
+      setPendingSaleQuantity(1)
+      setConfiguracionPendiente({ variantId: "", modifierKeys: [], customNote: "", optionSelections: {}, extraSelections: [] })
     }
     if (!itemSaved) return false
     const skipWarning = getInventorySkipWarning(productToAdd, deductionMode, migrationModeEnabled)
@@ -3659,6 +3750,49 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       mesa: ordenMesa
     })
     return true
+  }
+
+  async function saveDraftExtraPortions(item, next) {
+    const result = await updateOrderItemExtras(item.lineId, next, item.cantidad)
+    if (result.error) {
+      setOrdenError(formatExtraActivationError(result.message || result.error))
+      return
+    }
+    if (ordenMesa) await cargarMesaDesdeSupabase(ordenMesa, activeOrderId)
+    const confirmed = Number(result.data?.precio ?? result.data?.unitPrice ?? result.data?.unit_price)
+    if (Number.isFinite(confirmed)) {
+      setOrdenMessage(`Importe confirmado: ${formatQuetzales(confirmed)}`)
+    }
+  }
+
+  function draftExtraGroup(item, choiceId) {
+    const product = items.find((entry) => String(entry.id) === String(item.productId || item.product_id))
+    const groups = saleExtraGroups(product)
+    const group = groups.find((entry) => (entry.choices || []).some((choice) => String(choice.id) === String(choiceId)))
+      || { selection_mode: "multiple", choices: [] }
+    const choice = (group.choices || []).find((entry) => String(entry.id) === String(choiceId)) || { id: choiceId }
+    return { group, choice }
+  }
+
+  async function handleToggleDraftExtra(item, choiceId, selected) {
+    const current = item.selected_extras || item.selectedExtras || []
+    const { group, choice } = draftExtraGroup(item, choiceId)
+    const next = selected
+      ? current
+        .filter((extra) => String(extra.choice_id || extra.choiceId) !== String(choiceId))
+        .map((extra) => ({
+          choice_id: extra.choice_id || extra.choiceId,
+          quantity: Math.max(1, Math.trunc(Number(extra.quantity || 1) || 1))
+        }))
+      : setExtraPortion(current, choice, 1, group)
+    await saveDraftExtraPortions(item, next)
+  }
+
+  async function handleSetDraftExtraPortion(item, extra, nextQuantity) {
+    const choiceId = extra?.choice_id || extra?.choiceId
+    const { group, choice } = draftExtraGroup(item, choiceId)
+    const next = setExtraPortion(item.selected_extras || item.selectedExtras || [], choice, nextQuantity, group)
+    await saveDraftExtraPortions(item, next)
   }
 
   async function handleChangeQuantity(lineId, delta) {
@@ -4432,7 +4566,9 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     setTrasladoActivo(false)
   }
 
-  const canAccessPos = stationMode || POS_ROLES.includes(user?.role)
+  const canAccessPos = stationMode || (
+    POS_ROLES.includes(user?.role) && !humanPosBlockedByFloorStation(user)
+  )
   if (!canAccessPos) {
     return <section style={pageStyle}><h1>Punto de Venta</h1><div style={errorBoxStyle}>No tienes permiso para acceder al Punto de Venta.</div></section>
   }
@@ -4654,7 +4790,197 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
               </section>
               )}
 
-              {formProductType === "configurable" && (
+                  {formProductType === "simple" && (
+              <section className="pos-catalog-section pos-extra-editor">
+                <div className="pos-catalog-section-head">
+                  <strong>Extras del platillo</strong>
+                  <small>Asigna un grupo existente o crea uno. El precio adicional y el costo por porción se muestran por separado.</small>
+                </div>
+                {errores.extras && <div style={errorBoxStyle}>{errores.extras}</div>}
+                <div className="pos-extra-mode-row">
+                  {[
+                    ["none", "Sin extras"],
+                    ["existing", "Grupo existente"],
+                    ["new", "Crear grupo"]
+                  ].map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`pos-extra-chip ${(form.extraAssignment?.mode || "none") === mode ? "active" : ""}`}
+                      onClick={() => setForm((actual) => ({
+                        ...actual,
+                        extraAssignment: {
+                          ...(actual.extraAssignment || emptyExtraAssignment()),
+                          mode,
+                          choices: mode === "new" && !(actual.extraAssignment?.choices || []).length
+                            ? [emptyExtraChoice()]
+                            : (actual.extraAssignment?.choices || [])
+                        }
+                      }))}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {form.extraAssignment?.mode === "existing" && (
+                  <label className="pos-extra-field">
+                    <span>Grupo</span>
+                    <select
+                      value={form.extraAssignment.groupId || ""}
+                      onChange={(event) => {
+                        const group = reusableExtraGroups.find((entry) => String(entry.id) === event.target.value)
+                        setForm((actual) => ({
+                          ...actual,
+                          extraAssignment: {
+                            mode: "existing",
+                            groupId: event.target.value,
+                            groupName: group?.name || "",
+                            choices: (group?.choices || []).map((choice) => ({
+                              id: choice.id,
+                              name: choice.name || "",
+                              price: choice.price != null ? String(choice.price) : "",
+                              recipeId: choice.recipeId || choice.recipe_id || "",
+                              maxPortions: String(choice.maxPortions ?? choice.max_portions ?? 1),
+                              isActive: choice.isActive === true || choice.is_active === true
+                            }))
+                          }
+                        }))
+                      }}
+                    >
+                      <option value="">Selecciona un grupo</option>
+                      {reusableExtraGroups.map((group) => (
+                        <option key={group.id} value={group.id}>{group.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {form.extraAssignment?.mode === "new" && (
+                  <label className="pos-extra-field">
+                    <span>Nombre del grupo</span>
+                    <input
+                      value={form.extraAssignment.groupName || ""}
+                      placeholder="Ej. Proteína"
+                      onChange={(event) => setForm((actual) => ({
+                        ...actual,
+                        extraAssignment: { ...actual.extraAssignment, groupName: event.target.value }
+                      }))}
+                    />
+                  </label>
+                )}
+                {form.extraAssignment?.mode && form.extraAssignment.mode !== "none" && (
+                  <div className="pos-extra-choice-list">
+                    <p className="pos-extra-amount">El máximo de porciones de cada extra es compartido por todos los platillos que usan ese extra. El límite de opciones distintas del grupo sigue siendo independiente.</p>
+                    {(form.extraAssignment.choices || []).map((choice, index) => {
+                      const recipe = finalRecipes.find((entry) => String(entry.id) === String(choice.recipeId))
+                      const portionCost = recipePortionCost(recipe)
+                      return (
+                        <article className="pos-extra-choice" key={choice.id || `extra-${index}`}>
+                          <label className="pos-extra-field">
+                            <span>Extra</span>
+                            <input
+                              value={choice.name}
+                              placeholder="Agregar pollo"
+                              onChange={(event) => setForm((actual) => {
+                                const choices = [...(actual.extraAssignment.choices || [])]
+                                choices[index] = { ...choices[index], name: event.target.value }
+                                return { ...actual, extraAssignment: { ...actual.extraAssignment, choices } }
+                              })}
+                            />
+                          </label>
+                          <label className="pos-extra-field">
+                            <span>Receta estandarizada</span>
+                            <select
+                              value={choice.recipeId || ""}
+                              onChange={(event) => setForm((actual) => {
+                                const choices = [...(actual.extraAssignment.choices || [])]
+                                choices[index] = { ...choices[index], recipeId: event.target.value }
+                                return { ...actual, extraAssignment: { ...actual.extraAssignment, choices } }
+                              })}
+                            >
+                              <option value="">Selecciona una receta</option>
+                              {finalRecipes.map((entry) => (
+                                <option key={entry.id} value={entry.id}>{entry.name}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="pos-extra-field">
+                            <span>Máximo de porciones</span>
+                            <input
+                              type="number"
+                              min="1"
+                              step="1"
+                              value={choice.maxPortions ?? 1}
+                              onChange={(event) => setForm((actual) => {
+                                const choices = [...(actual.extraAssignment.choices || [])]
+                                choices[index] = { ...choices[index], maxPortions: event.target.value }
+                                return { ...actual, extraAssignment: { ...actual.extraAssignment, choices } }
+                              })}
+                            />
+                          </label>
+                          <label className="pos-extra-field">
+                            <span>Precio adicional</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={choice.price}
+                              onChange={(event) => setForm((actual) => {
+                                const choices = [...(actual.extraAssignment.choices || [])]
+                                choices[index] = { ...choices[index], price: event.target.value }
+                                return { ...actual, extraAssignment: { ...actual.extraAssignment, choices } }
+                              })}
+                            />
+                          </label>
+                          <label className="pos-extra-field">
+                            <span>Costo por porción</span>
+                            <input value={portionCost == null ? "Sin costo de receta" : formatQuetzales(portionCost)} readOnly />
+                          </label>
+                          <label className="pos-extra-active">
+                            <input
+                              type="checkbox"
+                              checked={choice.isActive === true}
+                              onChange={(event) => setForm((actual) => {
+                                const choices = [...(actual.extraAssignment.choices || [])]
+                                choices[index] = { ...choices[index], isActive: event.target.checked }
+                                return { ...actual, extraAssignment: { ...actual.extraAssignment, choices } }
+                              })}
+                            />
+                            <span>Activo para la venta</span>
+                          </label>
+                          <button
+                            type="button"
+                            className="pos-extra-chip"
+                            onClick={() => setForm((actual) => ({
+                              ...actual,
+                              extraAssignment: {
+                                ...actual.extraAssignment,
+                                choices: (actual.extraAssignment.choices || []).filter((_, choiceIndex) => choiceIndex !== index)
+                              }
+                            }))}
+                          >
+                            Quitar
+                          </button>
+                        </article>
+                      )
+                    })}
+                    <button
+                      type="button"
+                      className="pos-extra-chip"
+                      onClick={() => setForm((actual) => ({
+                        ...actual,
+                        extraAssignment: {
+                          ...actual.extraAssignment,
+                          choices: [...(actual.extraAssignment.choices || []), emptyExtraChoice()]
+                        }
+                      }))}
+                    >
+                      + Agregar extra
+                    </button>
+                  </div>
+                )}
+              </section>
+                  )}
+                  {formProductType === "configurable" && (
               <section className="pos-catalog-section">
                 <div className="pos-catalog-section-head">
                     <strong>4. Configuración de venta</strong>
@@ -5295,6 +5621,9 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
             getOrderItemDisplayName={getOrderItemDisplayName}
             getOrderItemInstructions={getOrderItemInstructions}
             handleChangeQuantity={handleChangeQuantity}
+            handleToggleDraftExtra={handleToggleDraftExtra}
+            handleSetDraftExtraPortion={handleSetDraftExtraPortion}
+            catalogItems={items}
             editandoModificacionLineId={editandoModificacionLineId}
             modificacionActualTexto={modificacionActualTexto}
             iniciarEdicionNota={iniciarEdicionNota}
@@ -5347,7 +5676,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
                 <p style={mutedStyle}>{orderDetail.tableName} · {new Date(orderDetail.created_at).toLocaleString()} · {orderDetail.usuarioNombre}</p>
                 {orderDetail.items.map((item) => (
                   <div key={item.lineId} style={sentItemRowStyle}>
-                    <span>{item.cantidad} x {item.nombre} · Q{(item.precio * item.cantidad).toFixed(2)}</span>
+                    <span>{item.cantidad} x {getOrderItemDisplayName(item)} · Q{(item.precio * item.cantidad).toFixed(2)}</span>
                     <span style={{ ...orderItemBadgeStyle, ...getOrderItemStatusStyle(item.status) }}>{getOrderItemStatusLabel(item.status)}</span>
                   </div>
                 ))}
@@ -5374,9 +5703,9 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
               </div>
             </div>
           )}
-          {itemPendiente && (
-            <div style={modalOverlayStyle}>
-              <div style={modifierModalStyle}>
+          {itemPendiente && createPortal(
+            <div className="pos-extra-selector-overlay">
+              <div className="pos-extra-selector">
                 <h2 style={{ marginTop: 0 }}>Configurar producto para la orden</h2>
                 <div style={modifierDishHeaderStyle}>
                   {itemPendiente.imagen && <img src={itemPendiente.imagen} alt={itemPendiente.nombre} style={modifierDishImageStyle} />}
@@ -5385,7 +5714,11 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
                     <p style={mutedStyle}>
                       {(itemPendiente.productType || itemPendiente.product_type) === "pizza" || (itemPendiente.productType || itemPendiente.product_type) === "configurable"
                         ? `Desde Q${getProductBasePrice(itemPendiente).toFixed(2)}`
-                        : `Q${Number(itemPendiente.precio || 0).toFixed(2)}`}
+                        : `Importe ${formatQuetzales(previewSimpleUnitPrice(
+                          itemPendiente.precio || itemPendiente.price,
+                          saleExtraGroups(itemPendiente).flatMap((group) => group.choices || []),
+                          configuracionPendiente.extraSelections || []
+                        ))}`}
                     </p>
                     {(itemPendiente.productType || itemPendiente.product_type) === "configurable" && (
                       <p style={mutedStyle}>
@@ -5493,20 +5826,91 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
                     </div>
                   </div>
                 )}
-                {itemPendiente.allowKitchenNotes === true || itemPendiente.allow_kitchen_notes === true || (itemPendiente.productType || itemPendiente.product_type) === "pizza" || (itemPendiente.productType || itemPendiente.product_type) === "configurable" ? (
+                {saleExtraGroups(itemPendiente).length > 0 && (
+                  <div className="pos-modal-section">
+                    <strong>Extras</strong>
+                    {saleExtraGroups(itemPendiente).map((group) => (
+                      <div key={group.id || group.name}>
+                        <span>{group.name}</span>
+                        <div className="pos-extra-choice-list">
+                          {(group.choices || []).map((choice) => {
+                            const selections = configuracionPendiente.extraSelections || []
+                            const qty = extraPortionQuantity(selections, choice.id)
+                            const maxPortions = Math.max(1, Number(choice.maxPortions || choice.max_portions || 1))
+                            const groupIds = new Set((group.choices || []).map((entry) => String(entry.id)))
+                            const distinct = selections.filter((entry) => groupIds.has(String(entry?.choice_id || entry?.choiceId || entry?.id || entry))).length
+                            const groupLimit = group.maxSelections ?? group.max_selections
+                            const blockedByGroup = qty === 0
+                              && (group.selectionMode || group.selection_mode) !== "single"
+                              && groupLimit != null
+                              && Number(groupLimit) > 0
+                              && distinct >= Number(groupLimit)
+                            return (
+                              <div className="pos-extra-portion" key={choice.id}>
+                                <span>{formatExtraChipLabel(choice)}</span>
+                                <div className="pos-extra-portion__controls">
+                                  <button
+                                    type="button"
+                                    aria-label={`Quitar porción de ${choice.name}`}
+                                    disabled={qty < 1}
+                                    onClick={() => setConfiguracionPendiente((current) => ({
+                                      ...current,
+                                      extraSelections: setExtraPortion(current.extraSelections || [], choice, qty - 1, group)
+                                    }))}
+                                  >
+                                    −
+                                  </button>
+                                  <strong>{qty}</strong>
+                                  <button
+                                    type="button"
+                                    aria-label={`Agregar porción de ${choice.name}`}
+                                    disabled={qty >= maxPortions || blockedByGroup}
+                                    onClick={() => setConfiguracionPendiente((current) => ({
+                                      ...current,
+                                      extraSelections: setExtraPortion(current.extraSelections || [], choice, qty + 1, group)
+                                    }))}
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                    <p className="pos-extra-amount">
+                      Importe {formatQuetzales(previewSimpleUnitPrice(
+                        itemPendiente.precio || itemPendiente.price,
+                        saleExtraGroups(itemPendiente).flatMap((group) => group.choices || []),
+                        configuracionPendiente.extraSelections || []
+                      ))}
+                    </p>
+                  </div>
+                )}
+                {itemPendiente.allowKitchenNotes === true || itemPendiente.allow_kitchen_notes === true || (itemPendiente.productType || itemPendiente.product_type) === "pizza" || (itemPendiente.productType || itemPendiente.product_type) === "configurable" || saleExtraGroups(itemPendiente).length > 0 ? (
                   <textarea
                     value={configuracionPendiente.customNote}
                     onChange={(e) => setConfiguracionPendiente((current) => ({ ...current, customNote: e.target.value }))}
-                    placeholder={itemPendiente.modifierNotesPlaceholder || "Ej: bien tostada, cortar en 8, salsa aparte..."}
+                    placeholder={itemPendiente.modifierNotesPlaceholder || "Notas para cocina"}
                     style={textAreaStyle}
                   />
                 ) : null}
-                <div style={buttonRowStyle}>
-                  <button type="button" onClick={() => confirmarAgregarItem()} style={primaryButtonStyle}>Agregar a la orden</button>
-                  <button type="button" onClick={() => { setItemPendiente(null); setConfiguracionPendiente({ variantId: "", modifierKeys: [], customNote: "", optionSelections: {} }) }} style={dangerButtonStyle}>Cancelar</button>
+                <div className="pos-extra-selector__actions">
+                  <button type="button" onClick={() => confirmarAgregarItem(itemPendiente, pendingSaleQuantity)} style={primaryButtonStyle}>
+                    {(itemPendiente.productType || itemPendiente.product_type || "simple") === "simple" && saleExtraGroups(itemPendiente).length > 0
+                      ? `Agregar a la orden · ${formatQuetzales(previewSimpleUnitPrice(
+                        itemPendiente.precio || itemPendiente.price,
+                        saleExtraGroups(itemPendiente).flatMap((group) => group.choices || []),
+                        configuracionPendiente.extraSelections || []
+                      ))}`
+                      : "Agregar a la orden"}
+                  </button>
+                  <button type="button" onClick={() => { setItemPendiente(null); setPendingSaleQuantity(1); setConfiguracionPendiente({ variantId: "", modifierKeys: [], customNote: "", optionSelections: {}, extraSelections: [] }) }} style={dangerButtonStyle}>Cancelar</button>
                 </div>
               </div>
-            </div>
+            </div>,
+            document.body
           )}
           {showDeliveryModal && (
             <div style={modalOverlayStyle}>

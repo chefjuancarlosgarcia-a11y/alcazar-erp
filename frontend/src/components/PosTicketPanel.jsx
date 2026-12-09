@@ -1,3 +1,5 @@
+import { extraPortionQuantity, formatExtraChipLabel, formatExtraPortionLabel, saleExtraGroups } from "../utils/posSimpleExtras"
+
 export function PosTicketPanel({
   stationMode = false,
   mesaCargando,
@@ -30,6 +32,9 @@ export function PosTicketPanel({
   getOrderItemStatusLabel,
   getOrderItemStatusStyle,
   onChangeQuantity,
+  onToggleDraftExtra,
+  onSetDraftExtraPortion,
+  catalogItems = [],
   editingNoteLineId,
   editingNoteText,
   onStartEditNote,
@@ -187,6 +192,59 @@ export function PosTicketPanel({
                 )}
                 <span>Q{(item.precio * item.cantidad).toFixed(2)}</span>
               </div>
+
+              {(item.selected_extras || item.selectedExtras || []).map((extra) => {
+                const groups = saleExtraGroups(catalogItems.find((product) => String(product.id) === String(item.productId || item.product_id)))
+                const group = groups.find((entry) => (entry.choices || []).some((choice) => String(choice.id) === String(extra.choice_id || extra.choiceId)))
+                const choice = (group?.choices || []).find((entry) => String(entry.id) === String(extra.choice_id || extra.choiceId))
+                const qty = extraPortionQuantity([extra], extra.choice_id || extra.choiceId)
+                const maxPortions = Math.max(1, Number(choice?.maxPortions || choice?.max_portions || 1))
+                return (
+                  <div className="pos-extra-portion" key={extra.choice_id || extra.choice_name}>
+                    <span className="pos-ticket-line-note">{formatExtraPortionLabel(extra)}</span>
+                    {isDraft && onSetDraftExtraPortion && (
+                      <div className="pos-extra-portion__controls">
+                        <button
+                          type="button"
+                          aria-label={`Quitar porción de ${extra.choice_name || extra.choiceName || "extra"}`}
+                          disabled={mesaBloqueadaPorCobro}
+                          onClick={() => onSetDraftExtraPortion(item, extra, qty - 1)}
+                        >
+                          −
+                        </button>
+                        <strong>{qty}</strong>
+                        <button
+                          type="button"
+                          aria-label={`Agregar porción de ${extra.choice_name || extra.choiceName || "extra"}`}
+                          disabled={mesaBloqueadaPorCobro || qty >= maxPortions}
+                          onClick={() => onSetDraftExtraPortion(item, extra, qty + 1)}
+                        >
+                          +
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+
+              {isDraft && onToggleDraftExtra && (
+                <div className="pos-extra-chip-row">
+                  {saleExtraGroups(catalogItems.find((product) => String(product.id) === String(item.productId || item.product_id)))
+                    .flatMap((group) => group.choices || [])
+                    .filter((choice) => !(item.selected_extras || item.selectedExtras || []).some((extra) => String(extra.choice_id) === String(choice.id)))
+                    .map((choice) => (
+                      <button
+                        key={`agregar-${choice.id}`}
+                        type="button"
+                        className="pos-extra-chip"
+                        disabled={mesaBloqueadaPorCobro}
+                        onClick={() => onToggleDraftExtra(item, choice.id, false)}
+                      >
+                        {formatExtraChipLabel(choice)}
+                      </button>
+                    ))}
+                </div>
+              )}
 
               {noteText && !isEditingNote && (
                 <span className="pos-ticket-line-note">{noteText}</span>

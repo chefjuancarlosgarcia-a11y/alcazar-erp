@@ -1,14 +1,7 @@
 import { forwardRef, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { catalogStatusLabel, filterPosProductQuickSearch } from "../utils/posCatalogFilters"
-
-function productNeedsConfiguration(product) {
-  const type = product?.productType || product?.product_type
-  return type === "pizza"
-    || (product?.modifierOptions || product?.modifiers || []).some((modifier) => modifier?.isActive !== false && modifier?.is_active !== false)
-    || product?.allowKitchenNotes === true
-    || product?.allow_kitchen_notes === true
-}
+import { productNeedsSaleConfiguration } from "../utils/posSimpleExtras"
 
 const PosProductQuickSearch = forwardRef(function PosProductQuickSearch({
   items,
@@ -89,10 +82,22 @@ const PosProductQuickSearch = forwardRef(function PosProductQuickSearch({
     function updatePosition() {
       const rect = containerRef.current?.getBoundingClientRect()
       if (!rect) return
+      const margin = 16
+      const viewportWidth = window.innerWidth
+      const viewportHeight = window.innerHeight
+      const available = Math.max(0, viewportWidth - margin * 2)
+      const width = Math.min(rect.width, available)
+      let left = rect.left
+      if (left < margin) left = margin
+      if (left + width > viewportWidth - margin) {
+        left = Math.max(margin, viewportWidth - margin - width)
+      }
+      const top = rect.bottom + 8
       setDropdownRect({
-        top: rect.bottom + 8,
-        left: rect.left,
-        width: Math.max(rect.width, 360)
+        top,
+        left,
+        width,
+        maxHeight: Math.max(160, viewportHeight - top - margin)
       })
     }
 
@@ -242,7 +247,8 @@ const PosProductQuickSearch = forwardRef(function PosProductQuickSearch({
       style={{
         top: dropdownRect.top,
         left: dropdownRect.left,
-        width: dropdownRect.width
+        width: dropdownRect.width,
+        maxHeight: dropdownRect.maxHeight
       }}
     >
       {pendingProduct ? (
@@ -257,7 +263,7 @@ const PosProductQuickSearch = forwardRef(function PosProductQuickSearch({
           >
             {getCategoryLabel(pendingProduct)}
           </span>
-          {productNeedsConfiguration(pendingProduct) ? (
+          {productNeedsSaleConfiguration(pendingProduct) ? (
             <p className="pos-quick-search__confirm-note">
               Este platillo requiere configuración. Se abrirá el selector de tamaño o extras.
             </p>

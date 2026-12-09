@@ -2251,13 +2251,15 @@
 }
 
 .pos-quick-search__dropdown {
+  box-sizing: border-box;
   display: grid;
-  gap: 6px;
+  gap: 8px;
   max-height: min(460px, 62vh);
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   padding: 8px;
   border: 2px solid #14b8a6;
-  border-radius: 14px;
+  border-radius: 12px;
   background: #0b1220;
   box-shadow: 0 24px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(20, 184, 166, 0.15);
 }
@@ -2265,6 +2267,7 @@
 .pos-quick-search__dropdown--portal {
   position: fixed;
   z-index: 10050;
+  max-width: calc(100vw - 32px);
 }
 
 .pos-quick-search__option {
@@ -2366,6 +2369,8 @@
 }
 
 .pos-quick-search__confirm-head strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 1.08rem;
 }
 
@@ -3396,6 +3401,16 @@
     grid-template-columns: 1fr;
   }
 
+  .pos-quick-search__qty-btn {
+    width: 52px;
+    height: 52px;
+  }
+
+  .pos-quick-search__add-btn,
+  .pos-quick-search__cancel-btn {
+    min-height: 52px;
+  }
+
   .pos-classic-category {
     flex: 1 1 calc(50% - 8px);
     justify-content: center;
@@ -3427,7 +3442,172 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .pos-ticket-actions-sticky {
+    position: static;
+  }
+
+  .pos-current-order {
+    position: static !important;
+    top: auto !important;
+    bottom: auto;
+    z-index: auto;
+    max-height: none;
+  }
+
   .pos-classic-footer {
     grid-template-columns: 1fr;
   }
+}
+
+.pos-extra-editor,
+.pos-extra-choice-list,
+.pos-extra-choice,
+.pos-extra-field {
+  display: grid;
+  gap: var(--erp-space-16);
+}
+
+.pos-extra-mode-row,
+.pos-extra-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--erp-space-8);
+}
+
+.pos-extra-chip {
+  min-height: 48px;
+  padding: var(--erp-space-8) var(--erp-space-16);
+  border: 1px solid var(--erp-border, #334155);
+  border-radius: var(--erp-radius-card, 12px);
+  background: var(--erp-surface-2, #1e293b);
+  color: var(--erp-text-primary, #e2e8f0);
+  text-align: left;
+}
+
+.pos-extra-chip.active {
+  border-color: #0f766e;
+  background: #12373d;
+  color: #ecfeff;
+}
+
+.pos-extra-choice {
+  padding: var(--erp-space-16);
+  border: 1px solid var(--erp-border, #334155);
+  border-radius: var(--erp-radius-card, 12px);
+}
+
+.pos-extra-field span,
+.pos-extra-amount {
+  color: var(--erp-text-secondary, #cbd5e1);
+}
+
+.pos-extra-field input,
+.pos-extra-field select,
+.pos-assignment-select select {
+  min-height: var(--erp-input-height, 48px);
+  width: 100%;
+}
+
+.pos-extra-active {
+  display: flex;
+  align-items: center;
+  gap: var(--erp-space-8);
+  min-height: 48px;
+}
+
+@media (max-width: 767px) {
+  .pos-extra-chip,
+  .pos-extra-field input,
+  .pos-extra-field select,
+  .pos-assignment-select select {
+    min-height: 52px;
+  }
+
+  .pos-extra-portion__controls button {
+    min-width: 52px;
+    min-height: 52px;
+  }
+
+  .pos-extra-choice-list,
+  .pos-extra-choice {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pos-extra-portion {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--erp-space-8);
+  min-width: 0;
+}
+
+.pos-extra-portion > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pos-extra-portion__controls {
+  display: flex;
+  align-items: center;
+  gap: var(--erp-space-8);
+  flex: 0 0 auto;
+}
+
+.pos-extra-portion__controls button {
+  min-width: 48px;
+  min-height: 48px;
+}
+
+.pos-extra-portion__controls strong {
+  min-width: 24px;
+  text-align: center;
+}
+
+.pos-extra-selector-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 11000;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: var(--erp-space-16);
+  overflow-x: hidden;
+  overflow-y: auto;
+  background: rgba(2, 6, 23, 0.72);
+}
+
+.pos-extra-selector {
+  box-sizing: border-box;
+  width: min(560px, 100%);
+  min-width: 0;
+  margin: auto;
+  display: grid;
+  gap: var(--erp-space-16);
+  padding: var(--erp-space-16);
+  border: 1px solid var(--erp-border, #334155);
+  border-radius: var(--erp-radius-card, 12px);
+  background: var(--erp-surface, #0f172a);
+}
+
+.pos-extra-selector h2,
+.pos-extra-selector strong {
+  overflow-wrap: anywhere;
+}
+
+.pos-extra-selector textarea,
+.pos-extra-selector select {
+  width: 100%;
+  max-width: 100%;
+}
+
+.pos-extra-selector__actions {
+  display: grid;
+  gap: var(--erp-space-8);
+}
+
+.pos-extra-selector__actions button {
+  width: 100%;
+  min-height: 52px;
+  white-space: normal;
 }

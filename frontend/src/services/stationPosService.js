@@ -6,6 +6,8 @@ import {
   buildStationCategoriesFromCatalogProducts,
   normalizeStationPosCatalogResponse
 } from "../utils/posCatalogCanonical"
+import { attachExtraGroups, loadExtraGroupsByProduct } from "./posExtraGroupsService"
+import { mapExtraGroup, stationExtraGroupRows } from "../utils/posSimpleExtras"
 
 const STATION_POS_DISABLED = "POS en estación no está habilitado en esta fase."
 
@@ -41,6 +43,8 @@ function mapOrderItem(row) {
     selectedSize: row.selected_size || "",
     selectedOptions: row.selected_options || [],
     selected_options: row.selected_options || [],
+    selectedExtras: row.selected_extras || [],
+    selected_extras: row.selected_extras || [],
     modificaciones: row.notes || "",
     modifiers: row.modifiers || []
   }
@@ -171,7 +175,36 @@ export async function fetchStationPosCatalog(token) {
     "catálogo POS estación"
   )
   if (error) return { data: [], error, message }
-  return { data: normalizeStationPosCatalogResponse(data), error: null, message: "" }
+  const products = normalizeStationPosCatalogResponse(data)
+  const productIds = products.map((product) => product.id)
+  const stationExtras = await loadStationPosExtraGroups(token, productIds)
+  const extras = stationExtras.error
+    ? await loadExtraGroupsByProduct(productIds)
+    : stationExtras
+  return {
+    data: attachExtraGroups(products, extras.byProduct),
+    error: null,
+    message: ""
+  }
+}
+
+async function loadStationPosExtraGroups(token, productIds) {
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+  const ids = [...new Set((productIds || []).filter((id) => uuidPattern.test(String(id || ""))))]
+  const byProduct = new Map()
+  if (!ids.length) return { byProduct, error: null }
+  const { data, error } = await supabase.rpc("list_station_pos_extra_groups", {
+    p_operator_session_token: token,
+    p_product_ids: ids
+  })
+  if (error) return { byProduct, error }
+  for (const row of stationExtraGroupRows(data)) {
+    if (!row?.product_id || !row.group) continue
+    const current = byProduct.get(row.product_id) || []
+    current.push(mapExtraGroup(row.group))
+    byProduct.set(row.product_id, current)
+  }
+  return { byProduct, error: null }
 }
 
 export async function fetchStationPosFloorLayout(token) {
@@ -323,7 +356,8 @@ export function createStationPosPort(operatorSessionToken, { onOperatorLocked, o
         notes: options.notes || "",
         variantId: options.productVariantId || null,
         modifierIds: buildModifierIds(product, options),
-        optionSelections: buildOptionSelections(product, options)
+        optionSelections: buildOptionSelections(product, options),
+        extraSelections: Array.isArray(options.extraSelections) ? options.extraSelections : []
       }
       const result = await runStationPosIdempotentRpc("add_item", payload, (idempotencyKey) =>
         supabase.rpc("add_station_pos_order_item", {
@@ -335,7 +369,8 @@ export function createStationPosPort(operatorSessionToken, { onOperatorLocked, o
           p_variant_id: payload.variantId,
           p_modifier_ids: payload.modifierIds,
           p_option_selections: payload.optionSelections,
-          p_idempotency_key: idempotencyKey
+          p_idempotency_key: idempotencyKey,
+          p_extra_selections: payload.extraSelections
         })
       )
       if (result.error) {
@@ -406,6 +441,44 @@ export function createStationPosPort(operatorSessionToken, { onOperatorLocked, o
         return { data: null, error: result.error, message: formatSupabaseError(result.error), idempotencyUnknown: result.idempotencyUnknown }
       }
       return { data: mapOrderItem(result.data?.item || result.data), error: null, message: "" }
+    },
+    async updateOrderItemExtras(itemId, selections, quantity) {
+      const orderId = trackedOrderId
+      if (!orderId) {
+        return { data: null, error: new Error("Orden no cargada."), message: "Orden no cargada." }
+      }
+      const payload = {
+        orderId,
+        itemId,
+        quantity: Number(quantity || 1),
+        extraSelections: Array.isArray(selections) ? selections : []
+      }
+      const result = await runStationPosIdempotentRpc("update_item_extras", payload, (idempotencyKey) =>
+        supabase.rpc("update_station_pos_order_item", {
+          p_operator_session_token: token,
+          p_order_id: orderId,
+          p_item_id: itemId,
+          p_quantity: payload.quantity,
+          p_idempotency_key: idempotencyKey,
+          p_extra_selections: payload.extraSelections
+        })
+      )
+      if (result.error) {
+        return { data: null, error: result.error, message: formatSupabaseError(result.error), idempotencyUnknown: result.idempotencyUnknown }
+      }
+      const refreshed = await fetchOrderWithItemsTracked(orderId)
+      const item = refreshed.data?.items?.find((entry) => entry.lineId === itemId) || null
+      return {
+        data: item || {
+          lineId: result.data?.item_id,
+          unitPrice: Number(result.data?.unit_price || 0),
+          precio: Number(result.data?.unit_price || 0),
+          total_price: Number(result.data?.total_price || 0),
+          selected_extras: result.data?.selected_extras || payload.extraSelections
+        },
+        error: refreshed.error,
+        message: refreshed.message || ""
+      }
     },
     async updateOrderItemNotes(itemId, notes) {
       const orderId = trackedOrderId

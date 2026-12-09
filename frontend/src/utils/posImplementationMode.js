@@ -186,6 +186,18 @@ export function getInventoryTrackingBadge(product) {
 /**
  * Extends production state with sale eligibility for implementation mode.
  */
+export function uniqueSaleIssues(issues = []) {
+  const seen = new Set()
+  const unique = []
+  for (const issue of issues) {
+    const text = String(issue || "").trim()
+    if (!text || seen.has(text)) continue
+    seen.add(text)
+    unique.push(text)
+  }
+  return unique
+}
+
 export function getProductSaleState(product, productionState, deductionMode) {
   const strict = isStrictDeductionMode(deductionMode)
   const testItem = productionState?.testItem
@@ -224,7 +236,9 @@ export function getProductSaleState(product, productionState, deductionMode) {
     ...productionState,
     saleAllowed,
     inventoryWillDeduct,
-    issues: blockers.length ? [...(productionState?.issues || []), ...blockers] : (productionState?.issues || []),
+    issues: uniqueSaleIssues(
+      blockers.length ? [...(productionState?.issues || []), ...blockers] : (productionState?.issues || [])
+    ),
     skipInventoryWarning: saleAllowed
       ? getInventorySkipWarning(product, deductionMode)
       : "",

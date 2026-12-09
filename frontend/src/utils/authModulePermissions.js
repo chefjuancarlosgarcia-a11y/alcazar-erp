@@ -64,6 +64,24 @@ export function canAccessModule(role, module) {
   return permissionsForRole(role).includes(module)
 }
 
+/** Floor roles that lose human POS and cash when the admin switch is on. */
+export const FLOOR_STATION_LOCKED_ROLES = ["mesero", "servicio", "caja", "cajero"]
+
+export function isFloorStationLockedRole(role) {
+  return FLOOR_STATION_LOCKED_ROLES.includes(role)
+}
+
+export function applyFloorStationGate(role, permissions, floorOperationsRequireStation) {
+  const source = Array.isArray(permissions) ? permissions : []
+  if (!floorOperationsRequireStation || !isFloorStationLockedRole(role)) return source
+  return source.filter((module) => module !== "pos" && module !== "cash")
+}
+
+export function humanPosBlockedByFloorStation(user) {
+  if (!user?.floorOperationsRequireStation) return false
+  return isFloorStationLockedRole(user.role)
+}
+
 /** Roles explicitly granted the logical requisitions module in this change set. */
 export const ROLES_WITH_REQUISITIONS_MODULE = [
   "admin",

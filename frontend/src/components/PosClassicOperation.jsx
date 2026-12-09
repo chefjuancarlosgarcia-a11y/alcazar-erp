@@ -42,6 +42,7 @@ export default function PosClassicOperation({
   ordenMesa,
   seleccionarMesaOperacion,
   itemsCategoria,
+  catalogItems = [],
   posCategories,
   productCategoryId,
   isTestProduct,
@@ -81,6 +82,8 @@ export default function PosClassicOperation({
   getOrderItemDisplayName,
   getOrderItemInstructions,
   handleChangeQuantity,
+  handleToggleDraftExtra,
+  handleSetDraftExtraPortion,
   editandoModificacionLineId,
   modificacionActualTexto,
   iniciarEdicionNota,
@@ -299,6 +302,9 @@ export default function PosClassicOperation({
               getOrderItemStatusLabel={getOrderItemStatusLabel}
               getOrderItemStatusStyle={getOrderItemStatusStyle}
               onChangeQuantity={handleChangeQuantity}
+              onToggleDraftExtra={handleToggleDraftExtra}
+              onSetDraftExtraPortion={handleSetDraftExtraPortion}
+              catalogItems={catalogItems}
               editingNoteLineId={editandoModificacionLineId}
               editingNoteText={modificacionActualTexto}
               onStartEditNote={iniciarEdicionNota}
