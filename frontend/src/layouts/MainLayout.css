@@ -1,3 +1,32 @@
+.erp-service-unavailable {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--erp-space-16);
+  margin: 0 0 var(--erp-space-16);
+  padding: var(--erp-space-16);
+  border-radius: var(--erp-radius-card);
+  background: #422006;
+  color: #fde68a;
+}
+
+.erp-service-unavailable p {
+  margin: 0;
+}
+
+.erp-service-unavailable button {
+  min-height: var(--erp-btn-height);
+  padding: 0 var(--erp-space-16);
+  border: 0;
+  border-radius: var(--erp-radius-card);
+  background: #14b8a6;
+  color: #042f2e;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 .app-layout {
   display: flex;
   width: 100%;

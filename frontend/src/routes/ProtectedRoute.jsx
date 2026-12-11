@@ -1,5 +1,6 @@
 import { Navigate } from "react-router-dom"
 import { isOperationalStationDeviceSessionCandidate, useAuth } from "../context/AuthContext"
+import { presentServiceOutage } from "../services/serviceAvailability"
 
 function ProtectedRoute({ module, children }) {
   const {
@@ -7,11 +8,20 @@ function ProtectedRoute({ module, children }) {
     session,
     loading,
     profileError,
+    serviceUnavailable,
+    retryConnection,
     logout,
     canAccess,
     getDefaultPath,
     isStationDevice
   } = useAuth()
+
+  const outage = presentServiceOutage({
+    session: Boolean(session),
+    user: Boolean(user),
+    profileError,
+    serviceUnavailable
+  })
 
   if (loading) {
     return <div style={statusStyle}>Cargando sesión...</div>
@@ -24,10 +34,13 @@ function ProtectedRoute({ module, children }) {
     return <Navigate to="/station/cash" replace />
   }
 
-  if (session && !user && profileError) {
+  if (outage.protectedVisible) {
     return (
       <div style={statusStyle}>
-        <strong>{profileError}</strong>
+        <strong>{outage.message}</strong>
+        {outage.showRetry ? (
+          <button type="button" onClick={retryConnection} style={buttonStyle}>Reintentar</button>
+        ) : null}
         <button type="button" onClick={logout} style={buttonStyle}>Cerrar sesión</button>
       </div>
     )
@@ -55,7 +68,8 @@ const statusStyle = {
 
 const buttonStyle = {
   justifySelf: "center",
-  padding: "10px 14px",
+  minHeight: "48px",
+  padding: "8px 16px",
   border: 0,
   borderRadius: "8px",
   background: "#0ea5a4",

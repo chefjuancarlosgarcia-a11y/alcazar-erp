@@ -7,13 +7,19 @@ import NotificationsBell from "../components/NotificationsBell"
 import UserProfileDropdown from "../components/UserProfileDropdown"
 import MyProfilePanel from "../components/MyProfilePanel"
 import { useAuth } from "../context/AuthContext"
+import { presentServiceOutage } from "../services/serviceAvailability"
 import { useBrandingContext } from "../context/BrandingProvider"
 import { useDevice } from "../context/DeviceContext"
 import "./MainLayout.css"
 
 function MainLayout() {
   const location = useLocation()
-  const { user } = useAuth()
+  const { user, serviceUnavailable, retryConnection } = useAuth()
+  const outage = presentServiceOutage({
+    session: Boolean(user),
+    user: Boolean(user),
+    serviceUnavailable
+  })
   const branding = useBrandingContext()
   const device = useDevice()
   const [profilePanelView, setProfilePanelView] = useState("")
@@ -55,6 +61,12 @@ function MainLayout() {
         )}
         <MigrationModeBanner />
         <main className={`app-main ${isLegacyModule ? "app-main-legacy" : ""}`}>
+          {outage.openSessionBanner ? (
+            <div className="erp-service-unavailable" role="status">
+              <p>{outage.message}</p>
+              <button type="button" onClick={retryConnection}>Reintentar</button>
+            </div>
+          ) : null}
           <Outlet />
         </main>
       </div>

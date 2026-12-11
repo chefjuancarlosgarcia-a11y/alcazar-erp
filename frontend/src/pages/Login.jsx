@@ -4,6 +4,7 @@ import { BRANDING } from "../branding"
 import TurnstileWidget from "../components/auth/TurnstileWidget"
 import "../components/auth/LoginSecurityAudit.css"
 import { useAuth } from "../context/AuthContext"
+import { isTransientServiceFailure, presentServiceOutage } from "../services/serviceAvailability"
 import { supabase } from "../lib/supabase"
 import {
   BLOCKED_MESSAGE,
@@ -24,7 +25,7 @@ import {
 } from "../services/supabaseConnectivity"
 
 function Login() {
-  const { user, session, loading, profileError, login, logout, getDefaultPath } = useAuth()
+  const { user, session, loading, profileError, serviceUnavailable, retryConnection, login, logout, getDefaultPath } = useAuth()
   const navigate = useNavigate()
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
@@ -116,6 +117,20 @@ function Login() {
 
   if (user) {
     return <Navigate to={getDefaultPath(user)} replace />
+  }
+
+  const outage = presentServiceOutage({
+    session: Boolean(session),
+    user: Boolean(user),
+    profileError,
+    serviceUnavailable
+  })
+
+  async function handleRetryConnection() {
+    setError("")
+    setAuthError(null)
+    setConnectivityWarning("")
+    await retryConnection()
   }
 
   async function handleSubmit(event) {
@@ -273,9 +288,12 @@ function Login() {
           <p style={subtitleStyle}>Sistema operativo interno</p>
         </div>
 
-        {session && profileError ? (
+        {outage.loginReplacesForm ? (
           <div style={formStackStyle}>
-            <p style={errorStyle}>{profileError}</p>
+            <p style={errorStyle}>{outage.message}</p>
+            {outage.showRetry ? (
+              <button type="button" style={buttonStyle} onClick={handleRetryConnection}>Reintentar</button>
+            ) : null}
             <button type="button" style={secondaryButtonStyle} onClick={logout}>Cerrar sesión</button>
           </div>
         ) : (
@@ -322,8 +340,13 @@ function Login() {
             ) : null}
 
             {securityMessage && <p style={successStyle}>{securityMessage}</p>}
-            {connectivityWarning ? <p style={warningStyle}>{connectivityWarning}</p> : null}
-            {(error || profileError) && <p style={errorStyle}>{error || profileError}</p>}
+            {connectivityWarning && !outage.showRetry && !isTransientServiceFailure({ message: connectivityWarning }) ? (
+              <p style={warningStyle}>{connectivityWarning}</p>
+            ) : null}
+            {(error || profileError) && <p style={errorStyle}>{error || outage.message || profileError}</p>}
+            {outage.showRetry ? (
+              <button type="button" style={buttonStyle} onClick={handleRetryConnection}>Reintentar</button>
+            ) : null}
             {isDevelopment && authError && (
               <p style={debugErrorStyle}>Supabase: {authError.message} {authError.status ? `(status ${authError.status})` : ""}</p>
             )}
