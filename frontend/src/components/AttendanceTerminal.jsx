@@ -16,6 +16,8 @@ import {
   uploadAttendanceEvidence,
   validateEmployeeScheduleForMarking
 } from "../services/attendanceService"
+import { resolveAttendanceDeviceGate } from "../services/attendanceDeviceGate"
+import { SERVICE_UNAVAILABLE_MESSAGE } from "../services/serviceAvailability"
 import {
   buildAttendanceDevicePayload,
   formatAttendanceDeviceLabel,
@@ -59,6 +61,7 @@ function AttendanceTerminal({ kiosk = false }) {
   const [registeredDevice, setRegisteredDevice] = useState(null)
   const [securityStatus, setSecurityStatus] = useState(null)
   const [securityLoading, setSecurityLoading] = useState(true)
+  const [devicePresentation, setDevicePresentation] = useState(null)
   const [pendingMarkType, setPendingMarkType] = useState("")
   const [photoPhase, setPhotoPhase] = useState("live")
   const [capturedBlob, setCapturedBlob] = useState(null)
@@ -246,32 +249,52 @@ function AttendanceTerminal({ kiosk = false }) {
     setSecurityLoading(true)
     setError("")
     const devicePayload = buildAttendanceDevicePayload("")
-    const registerResult = await getOrRegisterAttendanceDevice({
-      deviceId,
-      deviceName: suggestedDeviceName,
-      userAgent: devicePayload.userAgent,
-      deviceType: inferAttendanceDeviceType(devicePayload.userAgent)
-    })
-    if (registerResult.error) {
-      setError(registerResult.error.message || "No se pudo registrar el dispositivo de marcaje.")
-      setSecurityLoading(false)
-      setLoading(false)
-      return
-    }
-    setRegisteredDevice(registerResult.data)
+    try {
+      const registerResult = await getOrRegisterAttendanceDevice({
+        deviceId,
+        deviceName: suggestedDeviceName,
+        userAgent: devicePayload.userAgent,
+        deviceType: inferAttendanceDeviceType(devicePayload.userAgent)
+      })
+      if (registerResult.error) {
+        setRegisteredDevice(null)
+        setSecurityStatus(null)
+        setDevicePresentation(resolveAttendanceDeviceGate({
+          registerError: registerResult.error,
+          registerStatus: registerResult.status
+        }))
+        return
+      }
+      setRegisteredDevice(registerResult.data)
 
-    const statusResult = await getAttendanceSecurityStatus({
-      deviceId,
-      userAgent: devicePayload.userAgent
-    })
-    if (statusResult.error) {
-      setError(statusResult.error.message || "No se pudo validar la seguridad del dispositivo.")
+      const statusResult = await getAttendanceSecurityStatus({
+        deviceId,
+        userAgent: devicePayload.userAgent
+      })
+      if (statusResult.error) {
+        setSecurityStatus(null)
+        setDevicePresentation(resolveAttendanceDeviceGate({
+          registeredDevice: registerResult.data,
+          statusError: statusResult.error,
+          statusHttpStatus: statusResult.status
+        }))
+        return
+      }
+      setSecurityStatus(statusResult.data || null)
+      setDevicePresentation(resolveAttendanceDeviceGate({
+        registeredDevice: registerResult.data,
+        securityStatus: statusResult.data || null
+      }))
+    } catch (caught) {
+      setRegisteredDevice(null)
+      setSecurityStatus(null)
+      setDevicePresentation(resolveAttendanceDeviceGate({
+        registerError: caught instanceof Error ? caught : { message: "Failed to fetch" }
+      }))
+    } finally {
       setSecurityLoading(false)
       setLoading(false)
-      return
     }
-    setSecurityStatus(statusResult.data || null)
-    setSecurityLoading(false)
   }
 
   async function refresh() {
@@ -489,28 +512,32 @@ function AttendanceTerminal({ kiosk = false }) {
   }
 
   function renderSecurityGate() {
-    const status = securityStatus?.device_status || registeredDevice?.status || "pending"
-    const title = status === "blocked"
-      ? "Este dispositivo está bloqueado para marcaje."
-      : "Este dispositivo aún no está autorizado para registrar asistencia."
-    const body = status === "blocked"
-      ? "Contacta a Administración si necesitas rehabilitar este equipo."
-      : "Solicita a Administración que autorice esta tablet o terminal desde Recursos Humanos → Dispositivos de marcaje."
+    const presentation = devicePresentation || {
+      view: "unavailable",
+      showPendingAuthorization: false,
+      title: SERVICE_UNAVAILABLE_MESSAGE,
+      message: "No hay conexión con el servicio. Puedes reintentar cuando vuelva.",
+      statusLabel: null
+    }
+    const showDeviceMeta = presentation.view === "pending" || presentation.view === "blocked"
 
     return (
       <section className="attendance-panel attendance-security-gate">
-        <div className="attendance-security-icon" aria-hidden="true">🔒</div>
-        <h2>{title}</h2>
-        <p>{body}</p>
-        <div className="attendance-security-meta">
-          <div><span>ID del dispositivo</span><strong>{shortenAttendanceDeviceId(deviceId)}</strong></div>
-          <div><span>Nombre sugerido</span><strong>{registeredDevice?.device_name || suggestedDeviceName}</strong></div>
-          <div><span>Tipo detectado</span><strong>{formatAttendanceDeviceLabel(registeredDevice?.user_agent || userAgent)}</strong></div>
-          <div><span>Estado</span><strong>{status === "blocked" ? "Bloqueado" : "Pendiente de autorización"}</strong></div>
-        </div>
-        {securityStatus?.message && <p className="attendance-security-note">{securityStatus.message}</p>}
+        <div className="attendance-security-icon" aria-hidden="true">{presentation.view === "blocked" ? "🔒" : presentation.view === "pending" ? "🔒" : "⚠"}</div>
+        <h2>{presentation.title}</h2>
+        <p>{presentation.message}</p>
+        {showDeviceMeta && (
+          <div className="attendance-security-meta">
+            <div><span>ID del dispositivo</span><strong>{shortenAttendanceDeviceId(deviceId)}</strong></div>
+            <div><span>Nombre sugerido</span><strong>{registeredDevice?.device_name || suggestedDeviceName}</strong></div>
+            <div><span>Tipo detectado</span><strong>{formatAttendanceDeviceLabel(registeredDevice?.user_agent || userAgent)}</strong></div>
+            {presentation.showPendingAuthorization || presentation.view === "blocked" ? (
+              <div><span>Estado</span><strong>{presentation.statusLabel}</strong></div>
+            ) : null}
+          </div>
+        )}
         <button type="button" className="attendance-security-retry" onClick={initializeSecurity} disabled={securityLoading}>
-          {securityLoading ? "Verificando..." : "Verificar nuevamente"}
+          {securityLoading ? "Verificando..." : "Reintentar"}
         </button>
       </section>
     )
@@ -533,7 +560,7 @@ function AttendanceTerminal({ kiosk = false }) {
 
         {securityLoading ? (
           <section className="attendance-panel"><p className="attendance-empty">Verificando dispositivo autorizado...</p></section>
-        ) : !canMark ? (
+        ) : devicePresentation?.view !== "ready" ? (
           renderSecurityGate()
         ) : !selected ? (
           <section className="attendance-panel">

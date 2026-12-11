@@ -9,6 +9,11 @@ import {
   logSupabaseQueryFailure
 } from "../utils/authProfileDiagnostics"
 import { applyFloorStationGate, MODULES, ROLE_PERMISSIONS } from "../utils/authModulePermissions"
+import {
+  createProfileLoadCoalescer,
+  resolveConnectionFailure,
+  SERVICE_UNAVAILABLE_MESSAGE
+} from "../services/serviceAvailability"
 
 const isSupabaseConfigured = Boolean(import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY)
 
@@ -135,10 +140,11 @@ function friendlyAuthError(error) {
   if (message.includes("invalid api key")) return "La clave pública de Supabase no es válida para este proyecto. Revisa VITE_SUPABASE_ANON_KEY."
   if (error?.status === 401) return "Credenciales incorrectas o contraseña inválida."
   if (message.includes("email not confirmed")) return "Confirma tu correo electrónico antes de ingresar."
+  const connectionFailure = resolveConnectionFailure(error)
+  if (connectionFailure) return connectionFailure.message
   const described = describeSupabaseError(error, "Autenticación de Supabase", { fromAuth: true })
   if (described.isApiKeyMismatch) return described.userMessage
-  if (described.isNetwork) return described.userMessage
-  if (message.includes("failed to fetch") || message.includes("network")) return "No fue posible conectar con el servicio de autenticación."
+  if (described.isNetwork) return SERVICE_UNAVAILABLE_MESSAGE
   return "No se pudo iniciar sesión. Intenta nuevamente."
 }
 
@@ -170,9 +176,12 @@ export function AuthProvider({ children }) {
   const [checklistModuleAccess, setChecklistModuleAccess] = useState(false)
   const [loading, setLoading] = useState(isSupabaseConfigured)
   const [profileError, setProfileError] = useState(isSupabaseConfigured ? "" : "Supabase no está configurado. Revisa las variables de entorno.")
+  const [serviceUnavailable, setServiceUnavailable] = useState(false)
   const userRef = useRef(null)
   const profileRef = useRef(null)
   const floorOperationsRequireStationRef = useRef(false)
+  const bootstrappedUserIdRef = useRef(null)
+  const profileLoadCoalescerRef = useRef(createProfileLoadCoalescer())
 
   useEffect(() => {
     userRef.current = user
@@ -182,11 +191,27 @@ export function AuthProvider({ children }) {
     profileRef.current = profile
   }, [profile])
 
-  const loadProfileForSession = useCallback(async (activeSession) => {
+  const loadProfileForSession = useCallback(async (activeSession, options = {}) => {
     const sessionUserId = activeSession?.user?.id || null
     const sessionEmail = activeSession?.user?.email || null
+    if (
+      !options.force
+      && sessionUserId
+      && bootstrappedUserIdRef.current === sessionUserId
+    ) {
+      setSession(activeSession || null)
+      return { ok: true, deduped: true, user: userRef.current, profile: profileRef.current }
+    }
+    if (!options._coalesced) {
+      return profileLoadCoalescerRef.current.coalesce(
+        sessionUserId || "",
+        () => loadProfileForSession(activeSession, { ...options, force: true, _coalesced: true })
+      )
+    }
     setSession(activeSession || null)
     if (!sessionUserId) {
+      bootstrappedUserIdRef.current = null
+      setServiceUnavailable(false)
       setProfile(null)
       setUser(null)
       setStationDeviceContext(null)
@@ -199,9 +224,20 @@ export function AuthProvider({ children }) {
     setStationDeviceContext(null)
 
     if (isOperationalStationDeviceSessionCandidate(activeSession.user)) {
-      const { data: deviceCtx, error: deviceCtxError } = await supabase.rpc(
+      const { data: deviceCtx, error: deviceCtxError, status: deviceCtxStatus } = await supabase.rpc(
         "get_operational_station_device_context"
       )
+      const deviceFailure = deviceCtxError ? resolveConnectionFailure(deviceCtxError, deviceCtxStatus) : null
+      if (deviceFailure) {
+        setServiceUnavailable(true)
+        setProfile(null)
+        setUser(null)
+        setStationDeviceContext(null)
+        setChecklistModuleAccess(false)
+        setProfileError(deviceFailure.profileError)
+        syncLegacyUser(null)
+        return { ok: false, serviceUnavailable: true, message: deviceFailure.message }
+      }
       if (!deviceCtxError && deviceCtx?.active) {
         logProfileLoadOutcome({
           sourceFunction: "AuthContext.loadProfileForSession",
@@ -214,6 +250,8 @@ export function AuthProvider({ children }) {
         setStationDeviceContext(deviceCtx)
         setChecklistModuleAccess(false)
         setProfileError("")
+        setServiceUnavailable(false)
+        bootstrappedUserIdRef.current = sessionUserId
         syncLegacyUser(null)
         return { ok: true, stationDevice: true, deviceContext: deviceCtx }
       }
@@ -248,13 +286,14 @@ export function AuthProvider({ children }) {
       authEmail: sessionEmail
     })
 
-    const { data, error } = await supabase
+    const { data, error, status } = await supabase
       .from("profiles")
       .select("*")
       .eq("id", sessionUserId)
       .maybeSingle()
 
     if (error) {
+      const failure = resolveConnectionFailure(error, status)
       logSupabaseQueryFailure({
         sourceFunction: "AuthContext.loadProfileForSession",
         table: "profiles",
@@ -264,6 +303,19 @@ export function AuthProvider({ children }) {
         sessionPresent: Boolean(activeSession?.access_token),
         error
       })
+      if (failure) {
+        setServiceUnavailable(true)
+        setProfileError(failure.profileError)
+        if (userRef.current?.id === sessionUserId && profileRef.current) {
+          setSession(activeSession)
+          return { ok: false, serviceUnavailable: true, user: userRef.current, profile: profileRef.current, message: failure.message }
+        }
+        setProfile(null)
+        setUser(null)
+        syncLegacyUser(null)
+        return { ok: false, serviceUnavailable: true, message: failure.message }
+      }
+      setServiceUnavailable(false)
       if (userRef.current?.id === sessionUserId && profileRef.current) {
         console.warn("Profile reload failed; keeping current session.", error)
         setSession(activeSession)
@@ -331,6 +383,8 @@ export function AuthProvider({ children }) {
       profileId: data.id,
       profileStatus: data.status
     })
+    bootstrappedUserIdRef.current = sessionUserId
+    setServiceUnavailable(false)
     setProfile(data)
     setUser(currentUser)
     setStationDeviceContext(null)
@@ -356,10 +410,17 @@ export function AuthProvider({ children }) {
     supabase.auth.getSession().then(async ({ data, error }) => {
       if (!mounted) return
       if (error) {
-        setProfileError("No fue posible recuperar la sesión.")
-        window.dispatchEvent(new CustomEvent("auth:session-interrupted", {
-          detail: { reason: "session_recovery_failed", message: error.message || "getSession_error" }
-        }))
+        const failure = resolveConnectionFailure(error)
+        if (failure) {
+          setServiceUnavailable(true)
+          setProfileError(failure.profileError)
+        } else {
+          setServiceUnavailable(false)
+          setProfileError("No fue posible recuperar la sesión.")
+          window.dispatchEvent(new CustomEvent("auth:session-interrupted", {
+            detail: { reason: "session_recovery_failed", message: error.message || "getSession_error" }
+          }))
+        }
         setLoading(false)
         return
       }
@@ -387,8 +448,24 @@ export function AuthProvider({ children }) {
 
   const refreshProfile = useCallback(async () => {
     if (!session) return { ok: false, message: "No existe una sesión activa." }
-    return loadProfileForSession(session)
+    return loadProfileForSession(session, { force: true })
   }, [loadProfileForSession, session])
+
+  const retryConnection = useCallback(async () => {
+    if (!supabase) return { ok: false, message: SERVICE_UNAVAILABLE_MESSAGE }
+    setLoading(true)
+    const { data, error } = await supabase.auth.getSession()
+    if (error) {
+      const failure = resolveConnectionFailure(error)
+      setServiceUnavailable(Boolean(failure))
+      setProfileError(failure ? failure.profileError : "No fue posible recuperar la sesión.")
+      setLoading(false)
+      return { ok: false, serviceUnavailable: Boolean(failure), message: failure ? failure.message : "No fue posible recuperar la sesión." }
+    }
+    const result = await loadProfileForSession(data.session, { force: true })
+    setLoading(false)
+    return result
+  }, [loadProfileForSession])
 
   const login = useCallback(async (email, password) => {
     if (!isSupabaseConfigured || !supabase) {
@@ -402,6 +479,8 @@ export function AuthProvider({ children }) {
     try {
       const { data, error } = await supabase.auth.signInWithPassword(credentials)
       if (error) {
+        const failure = resolveConnectionFailure(error)
+        setServiceUnavailable(Boolean(failure))
         console.error("Supabase login error:", {
           message: error?.message,
           status: error?.status,
@@ -413,9 +492,11 @@ export function AuthProvider({ children }) {
       const result = await loadProfileForSession(data.session)
       return result
     } catch (error) {
+      const failure = resolveConnectionFailure(error)
+      setServiceUnavailable(Boolean(failure))
       const described = describeSupabaseError(error, "Autenticación de Supabase", { fromAuth: true })
       console.error("Supabase login exception:", described.technical || error)
-      return { ok: false, message: described.userMessage, error }
+      return { ok: false, message: failure?.message || described.userMessage, error }
     }
   }, [loadProfileForSession])
 
@@ -429,6 +510,8 @@ export function AuthProvider({ children }) {
     setUser(null)
     setStationDeviceContext(null)
     setProfileError("")
+    setServiceUnavailable(false)
+    bootstrappedUserIdRef.current = null
     syncLegacyUser(null)
   }, [])
 
@@ -492,6 +575,7 @@ export function AuthProvider({ children }) {
       profile,
       loading,
       profileError,
+      serviceUnavailable,
       stationDeviceContext,
       isStationDevice: Boolean(stationDeviceContext?.active),
       isAuthenticated: Boolean(session && user),
@@ -499,6 +583,7 @@ export function AuthProvider({ children }) {
       login,
       logout,
       refreshProfile,
+      retryConnection,
       refreshChecklistModuleAccess,
       changePassword,
       changeOwnPassword,
@@ -507,7 +592,7 @@ export function AuthProvider({ children }) {
       getDefaultPath,
       modules: MODULES
     }
-  }, [changeOwnPassword, changePassword, checklistModuleAccess, loading, login, logout, profile, profileError, refreshChecklistModuleAccess, refreshProfile, session, stationDeviceContext, updateOwnProfile, user])
+  }, [changeOwnPassword, changePassword, checklistModuleAccess, loading, login, logout, profile, profileError, refreshChecklistModuleAccess, refreshProfile, retryConnection, serviceUnavailable, session, stationDeviceContext, updateOwnProfile, user])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
