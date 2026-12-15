@@ -28,6 +28,8 @@ function mapOrderItem(row) {
     productVariantId: row.product_variant_id || "",
     productVariantName: row.product_variant_name || "",
     selectedSize: row.selected_size || "",
+    halfProductId: row.half_product_id || "",
+    half_product_id: row.half_product_id || null,
     selectedOptions: row.selected_options || [],
     selected_options: row.selected_options || [],
     modificaciones: row.notes || "",
@@ -436,7 +438,8 @@ export async function addItemToOrder(orderId, product, quantity = 1, notesOrOpti
       selected_options: selectedOptions,
       product_variant_id: options.productVariantId || null,
       product_variant_name: options.productVariantName || null,
-      selected_size: options.selectedSize || null
+      selected_size: options.selectedSize || null,
+      half_product_id: options.halfProductId || null
     }).select().single(),
     10000,
     "agregar producto a orden POS"

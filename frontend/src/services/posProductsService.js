@@ -104,6 +104,7 @@ const PRODUCT_LIST_COLUMNS = [
   "recipe_required_for_sale",
   "recipe_status",
   "allow_kitchen_notes",
+  "allow_half_and_half",
   "prep_time_minutes",
   "created_at",
   "updated_at"
@@ -129,6 +130,18 @@ const optionChoiceListColumns = "id, group_id, name, sort_order, price_mode, pri
 function isMissingRelationError(error) {
   const message = String(error?.message || "")
   return /does not exist|could not find|schema cache|PGRST/i.test(message)
+}
+
+function isMissingHalfColumnError(error) {
+  return isMissingRelationError(error) && /allow_half_and_half/i.test(String(error?.message || ""))
+}
+
+function columnsWithoutHalfFlag(columns) {
+  return String(columns || "")
+    .split(",")
+    .map((column) => column.trim())
+    .filter((column) => column && column !== "allow_half_and_half")
+    .join(",")
 }
 
 function isHeavyQueryError(error) {
@@ -170,6 +183,14 @@ async function queryInChunks(table, columns, filterColumn, ids, orderColumn = "s
 }
 
 async function fetchProductRows(filters = {}, { columns = PRODUCT_LIST_COLUMNS, limit = null } = {}) {
+  const result = await selectProductRows(filters, columns, limit)
+  if (result.error && isMissingHalfColumnError(result.error) && String(columns).includes("allow_half_and_half")) {
+    return selectProductRows(filters, columnsWithoutHalfFlag(columns), limit)
+  }
+  return result
+}
+
+function selectProductRows(filters, columns, limit) {
   let query = supabase.from("pos_products").select(columns, limit != null ? { count: "exact" } : undefined)
   if (filters.active === true) query = query.eq("active", true)
   if (filters.active === false) query = query.eq("active", false)
@@ -419,6 +440,8 @@ function serializeProduct(product) {
     recipe_required_for_sale: product.recipeRequiredForSale === true || product.recipe_required_for_sale === true,
     product_type: product.productType || product.product_type || "simple",
     allow_kitchen_notes: product.allowKitchenNotes === true || product.allow_kitchen_notes === true,
+    allow_half_and_half: (product.productType || product.product_type) === "pizza"
+      && (product.allowHalfAndHalf === true || product.allow_half_and_half === true),
     prep_time_minutes: Number(product.prepTimeMinutes ?? product.prep_time_minutes ?? product.tiempoPreparacion ?? 0),
     active: product.active ?? product.estado === "activo",
     sort_order: Number(product.sortOrder ?? product.sort_order ?? 0)
@@ -483,11 +506,21 @@ export function getProductionReadyPOSProducts() {
 
 export async function getPOSProductDetail(id) {
   const started = performance.now()
-  const { data: base, error: baseError } = await supabase
+  let detailColumns = PRODUCT_DETAIL_COLUMNS
+  let { data: base, error: baseError } = await supabase
     .from("pos_products")
-    .select(PRODUCT_DETAIL_COLUMNS)
+    .select(detailColumns)
     .eq("id", id)
     .maybeSingle()
+
+  if (baseError && isMissingHalfColumnError(baseError)) {
+    detailColumns = columnsWithoutHalfFlag(PRODUCT_DETAIL_COLUMNS)
+    ;({ data: base, error: baseError } = await supabase
+      .from("pos_products")
+      .select(detailColumns)
+      .eq("id", id)
+      .maybeSingle())
+  }
 
   if (baseError) {
     const errorKind = classifyCatalogError(baseError)

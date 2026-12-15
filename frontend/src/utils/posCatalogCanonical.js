@@ -135,6 +135,8 @@ export function mapPOSProductFromSupabase(row) {
     product_type: row.product_type || "simple",
     allowKitchenNotes: row.allow_kitchen_notes === true,
     allow_kitchen_notes: row.allow_kitchen_notes === true,
+    allowHalfAndHalf: row.allow_half_and_half === true,
+    allow_half_and_half: row.allow_half_and_half === true,
     prepTimeMinutes: Number(row.prep_time_minutes || 0),
     prep_time_minutes: Number(row.prep_time_minutes || 0),
     recipe: row.recipe,
