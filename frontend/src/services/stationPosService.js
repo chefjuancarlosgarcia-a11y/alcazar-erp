@@ -39,6 +39,8 @@ function mapOrderItem(row) {
     productVariantId: row.product_variant_id || "",
     productVariantName: row.product_variant_name || "",
     selectedSize: row.selected_size || "",
+    halfProductId: row.half_product_id || "",
+    half_product_id: row.half_product_id || null,
     selectedOptions: row.selected_options || [],
     selected_options: row.selected_options || [],
     modificaciones: row.notes || "",
@@ -323,7 +325,8 @@ export function createStationPosPort(operatorSessionToken, { onOperatorLocked, o
         notes: options.notes || "",
         variantId: options.productVariantId || null,
         modifierIds: buildModifierIds(product, options),
-        optionSelections: buildOptionSelections(product, options)
+        optionSelections: buildOptionSelections(product, options),
+        halfProductId: options.halfProductId || null
       }
       const result = await runStationPosIdempotentRpc("add_item", payload, (idempotencyKey) =>
         supabase.rpc("add_station_pos_order_item", {
@@ -335,7 +338,8 @@ export function createStationPosPort(operatorSessionToken, { onOperatorLocked, o
           p_variant_id: payload.variantId,
           p_modifier_ids: payload.modifierIds,
           p_option_selections: payload.optionSelections,
-          p_idempotency_key: idempotencyKey
+          p_idempotency_key: idempotencyKey,
+          ...(payload.halfProductId ? { p_half_product_id: payload.halfProductId } : {})
         })
       )
       if (result.error) {

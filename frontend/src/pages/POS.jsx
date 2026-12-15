@@ -40,6 +40,14 @@ import {
   validateConfigurableCatalogForm,
   validateConfigurableSaleSelections
 } from "../utils/posConfigurableProduct"
+import {
+  activeVariantForSize,
+  computePizzaHalfUnitPrice,
+  formatPizzaHalfName,
+  formatPizzaHalfSizeLabel,
+  listHalfPizzaChoices,
+  pizzaAllowsHalfAndHalf
+} from "../utils/posPizzaHalf"
 import { createStockRequisition } from "../utils/posProduction"
 import { createPreBillFromPOSOrder, createSplitBill, printPreBill as markPreBillPrinted, sendPreBillToCashier } from "../utils/cashier"
 import { getProductionAreas } from "../services/areasService"
@@ -243,7 +251,16 @@ function formatProductTypeLabel(productType) {
 }
 
 function formatPizzaSizeLabel(size) {
-  return PIZZA_VARIANT_OPTIONS.find((option) => option.size === size)?.label || size || ""
+  return PIZZA_VARIANT_OPTIONS.find((option) => option.size === size)?.label || formatPizzaHalfSizeLabel(size)
+}
+
+const emptyProductConfiguration = {
+  variantId: "",
+  modifierKeys: [],
+  customNote: "",
+  optionSelections: {},
+  halfMode: "whole",
+  halfProductId: ""
 }
 
 function getActiveProductVariants(product) {
@@ -523,6 +540,7 @@ const emptyItemForm = {
   inventoryTrackingEnabled: false,
   isTestItem: false,
   allowKitchenNotes: false,
+  allowHalfAndHalf: false,
   modifierNotesPlaceholder: "Ej. sin cebolla, bien tostada, cortar en 8.",
   modifiers: [],
   optionGroups: [createEmptyOptionGroup()],
@@ -917,7 +935,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
   const [mesaDestinoId, setMesaDestinoId] = useState("")
   const [tick, setTick] = useState(() => Date.now())
   const [itemPendiente, setItemPendiente] = useState(null)
-  const [configuracionPendiente, setConfiguracionPendiente] = useState({ variantId: "", modifierKeys: [], customNote: "", optionSelections: {} })
+  const [configuracionPendiente, setConfiguracionPendiente] = useState(emptyProductConfiguration)
   const [editandoModificacionLineId, setEditandoModificacionLineId] = useState(null)
   const [modificacionActualTexto, setModificacionActualTexto] = useState("")
   const [edicionEnviada, setEdicionEnviada] = useState(null)
@@ -2734,7 +2752,8 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
             ? actual.variants
             : PIZZA_VARIANT_OPTIONS.map((option) => createEmptyPizzaVariant(option.size, option.label, fallbackArea, actual.nombre)))
         : PIZZA_VARIANT_OPTIONS.map((option) => createEmptyPizzaVariant(option.size, option.label, fallbackArea, actual.nombre)),
-      allowKitchenNotes: productType === "pizza" || productType === "configurable" ? true : actual.allowKitchenNotes
+      allowKitchenNotes: productType === "pizza" || productType === "configurable" ? true : actual.allowKitchenNotes,
+      allowHalfAndHalf: productType === "pizza" ? actual.allowHalfAndHalf === true : false
     }))
   }
 
@@ -3063,6 +3082,8 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       is_test_item: form.isTestItem === true || productType === "manual_test",
       allowKitchenNotes: form.allowKitchenNotes === true,
       allow_kitchen_notes: form.allowKitchenNotes === true,
+      allowHalfAndHalf: productType === "pizza" && form.allowHalfAndHalf === true,
+      allow_half_and_half: productType === "pizza" && form.allowHalfAndHalf === true,
       prepTimeMinutes: Number(form.tiempoPreparacion || 0),
       prep_time_minutes: Number(form.tiempoPreparacion || 0),
       active: form.estado === "activo",
@@ -3217,6 +3238,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       inventoryTrackingEnabled: item.inventoryTrackingEnabled === true || item.inventory_tracking_enabled === true,
       productType,
       allowKitchenNotes: item.allowKitchenNotes === true || item.allow_kitchen_notes === true,
+      allowHalfAndHalf: item.allowHalfAndHalf === true || item.allow_half_and_half === true,
       modifierNotesPlaceholder: item.modifierNotesPlaceholder || emptyItemForm.modifierNotesPlaceholder,
       modifiers: (item.modifierOptions || item.modifiers || []).length
         ? (item.modifierOptions || item.modifiers || []).map(normalizeModifierDraft)
@@ -3390,9 +3412,8 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     const variants = getActiveProductVariants(item)
     setItemPendiente(item)
     setConfiguracionPendiente({
+      ...emptyProductConfiguration,
       variantId: variants[0]?.id || "",
-      modifierKeys: [],
-      customNote: "",
       optionSelections: productType === "configurable" ? buildDefaultOptionSelections(item) : {}
     })
   }
@@ -3505,6 +3526,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     let effectiveAreaId = productProductionAreaId(productToAdd)
     let selectedSize = ""
     let productName = productToAdd.nombre
+    let halfProductId = ""
     let dedupSignature = ""
 
     if (productType === "configurable") {
@@ -3530,13 +3552,30 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
       }
       const selectedModifiers = getActiveProductModifiers(productToAdd).filter((modifier) => configuracionPendiente.modifierKeys.includes(String(modifier.id || `${modifier.modifierType}-${modifier.name}`)))
       modifierLabels = selectedModifiers.map(formatModifierDisplay)
-      const modifierIds = selectedModifiers.map((m) => m.id).filter(Boolean)
-    const variantPrice = selectedVariant ? Number(selectedVariant.price || 0) : Number(productToAdd.price ?? productToAdd.precio ?? 0)
-      finalUnitPrice = variantPrice + getSelectedModifiersTotal(selectedModifiers)
+      modifierIds = selectedModifiers.map((modifier) => modifier.id).filter(Boolean)
+      const variantPrice = selectedVariant ? Number(selectedVariant.price || 0) : Number(productToAdd.price ?? productToAdd.precio ?? 0)
+      const extrasTotal = getSelectedModifiersTotal(selectedModifiers)
+      finalUnitPrice = variantPrice + extrasTotal
       effectiveRecipeId = selectedVariant?.recipeId || selectedVariant?.recipe_id || effectiveRecipeId
       effectiveAreaId = selectedVariant?.productionAreaId || selectedVariant?.production_area_id || effectiveAreaId
       selectedSize = selectedVariant?.size || ""
       productName = selectedVariant ? `${productToAdd.nombre} - ${formatPizzaSizeLabel(selectedVariant.size)}` : productToAdd.nombre
+      if (productType === "pizza" && configuracionPendiente.halfMode === "half") {
+        halfProductId = String(configuracionPendiente.halfProductId || "")
+        const secondary = listHalfPizzaChoices(items, productToAdd, selectedSize)
+          .find((product) => String(product.id) === halfProductId)
+        const secondaryVariant = activeVariantForSize(secondary, selectedSize)
+        if (!secondary || !secondaryVariant) {
+          setOrdenError("Elige la otra mitad.")
+          return false
+        }
+        finalUnitPrice = computePizzaHalfUnitPrice(selectedVariant, secondaryVariant, extrasTotal)
+        productName = formatPizzaHalfName(
+          productToAdd.nombre || productToAdd.name,
+          secondary.nombre || secondary.name,
+          formatPizzaSizeLabel(selectedSize)
+        )
+      }
       dedupSignature = JSON.stringify(modifierLabels)
     }
 
@@ -3603,6 +3642,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
         ordenItem.id === productToAdd.id
         && (ordenItem.modificaciones || "") === notas
         && String(ordenItem.productVariantId || "") === String(selectedVariant?.id || "")
+        && String(ordenItem.halfProductId || ordenItem.half_product_id || "") === String(halfProductId || "")
         && (productType === "configurable"
           ? optionSelectionsSignature(ordenItem.selectedOptions || ordenItem.selected_options || []) === dedupSignature
           : JSON.stringify((ordenItem.modifiers || []).filter((entry) => !String(entry || "").startsWith("[Para: "))) === dedupSignature)
@@ -3631,6 +3671,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
           productVariantId: selectedVariant?.id || null,
           productVariantName: selectedVariant ? formatPizzaSizeLabel(selectedVariant.size) : null,
           selectedSize,
+          halfProductId: halfProductId || null,
           productName,
           productionReady: productToAdd.productionReady === true || saleState.productionReady === true
         })
@@ -3644,7 +3685,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     } finally {
       productAddInFlightRef.current = false
       setItemPendiente(null)
-      setConfiguracionPendiente({ variantId: "", modifierKeys: [], customNote: "", optionSelections: {} })
+      setConfiguracionPendiente(emptyProductConfiguration)
     }
     if (!itemSaved) return false
     const skipWarning = getInventorySkipWarning(productToAdd, deductionMode, migrationModeEnabled)
@@ -4432,6 +4473,27 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     setTrasladoActivo(false)
   }
 
+  function pendingPizzaVariant() {
+    return (itemPendiente?.variants || []).find((entry) => String(entry.id) === String(configuracionPendiente.variantId)) || null
+  }
+
+  function pendingHalfChoices() {
+    if (!pizzaAllowsHalfAndHalf(itemPendiente)) return []
+    return listHalfPizzaChoices(items, itemPendiente, pendingPizzaVariant()?.size)
+  }
+
+  function pendingPizzaHalfQuote() {
+    if (configuracionPendiente.halfMode !== "half" || !configuracionPendiente.halfProductId) return null
+    const variant = pendingPizzaVariant()
+    const secondary = pendingHalfChoices().find((product) => String(product.id) === String(configuracionPendiente.halfProductId))
+    const secondaryVariant = activeVariantForSize(secondary, variant?.size)
+    if (!variant || !secondaryVariant) return null
+    const selectedModifiers = getActiveProductModifiers(itemPendiente).filter((modifier) => (
+      configuracionPendiente.modifierKeys.includes(String(modifier.id || `${modifier.modifierType}-${modifier.name}`))
+    ))
+    return computePizzaHalfUnitPrice(variant, secondaryVariant, getSelectedModifiersTotal(selectedModifiers))
+  }
+
   const canAccessPos = stationMode || POS_ROLES.includes(user?.role)
   if (!canAccessPos) {
     return <section style={pageStyle}><h1>Punto de Venta</h1><div style={errorBoxStyle}>No tienes permiso para acceder al Punto de Venta.</div></section>
@@ -4738,6 +4800,13 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
                       <strong>{formProductType !== "manual_test" && !form.isTestItem ? "4. Configuración de pizza" : "3. Configuración de pizza"}</strong>
                       <small>Un producto padre con tamaños, precios y recetas por tamaño.</small>
                     </div>
+                    <label className="pos-inline-toggle">
+                      <input type="checkbox" checked={form.allowHalfAndHalf === true} onChange={(event) => actualizarCampo("allowHalfAndHalf", event.target.checked)} />
+                      <span>
+                        <strong>Permitir mitad y mitad</strong>
+                        <small>El mesero elige otra pizza del mismo tamaño. Se cobra la más cara, cocina ve ambos sabores y el inventario descuenta media receta de cada una.</small>
+                      </span>
+                    </label>
                     {errores.variants && <div style={errorBoxStyle}>{errores.variants}</div>}
                     <div className="pos-variant-grid">
                       {(form.variants || []).map((variant) => (
@@ -5392,6 +5461,11 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
                         Total seleccionado: Q{computeConfigurableUnitPrice(itemPendiente, configuracionPendiente.optionSelections || {}).toFixed(2)}
                       </p>
                     )}
+                    {pendingPizzaHalfQuote() != null && (
+                      <p style={mutedStyle}>
+                        Total: Q{pendingPizzaHalfQuote().toFixed(2)} (precio de la más cara)
+                      </p>
+                    )}
                   </div>
                 </div>
                 <label className="pos-assignment-select">
@@ -5458,13 +5532,66 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
                           key={variant.id}
                           type="button"
                           className={`pos-size-chip ${String(configuracionPendiente.variantId) === String(variant.id) ? "active" : ""}`}
-                          onClick={() => setConfiguracionPendiente((current) => ({ ...current, variantId: variant.id }))}
+                          onClick={() => setConfiguracionPendiente((current) => {
+                            const stillValid = listHalfPizzaChoices(items, itemPendiente, variant.size)
+                              .some((product) => String(product.id) === String(current.halfProductId))
+                            return {
+                              ...current,
+                              variantId: variant.id,
+                              halfProductId: stillValid ? current.halfProductId : ""
+                            }
+                          })}
                         >
                           <span>{PIZZA_VARIANT_OPTIONS.find((option) => option.size === variant.size)?.label || variant.size}</span>
                           <strong>Q{Number(variant.price || 0).toFixed(2)}</strong>
                         </button>
                       ))}
                     </div>
+                  </div>
+                )}
+                {pizzaAllowsHalfAndHalf(itemPendiente) && (
+                  <div className="pos-modal-section">
+                    <strong>Mitad y mitad</strong>
+                    <div className="pos-size-chip-row">
+                      <button
+                        type="button"
+                        className={`pos-size-chip ${configuracionPendiente.halfMode !== "half" ? "active" : ""}`}
+                        onClick={() => setConfiguracionPendiente((current) => ({ ...current, halfMode: "whole", halfProductId: "" }))}
+                      >
+                        <span>Completa</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`pos-size-chip ${configuracionPendiente.halfMode === "half" ? "active" : ""}`}
+                        onClick={() => setConfiguracionPendiente((current) => ({ ...current, halfMode: "half" }))}
+                      >
+                        <span>Mitad y mitad</span>
+                      </button>
+                    </div>
+                    {configuracionPendiente.halfMode === "half" && pendingHalfChoices().length > 0 && (
+                      <label className="pos-assignment-select">
+                        <span>Segunda mitad</span>
+                        <select
+                          value={configuracionPendiente.halfProductId || ""}
+                          onChange={(event) => setConfiguracionPendiente((current) => ({ ...current, halfProductId: event.target.value }))}
+                        >
+                          <option value="">Elige la otra pizza</option>
+                          {pendingHalfChoices().map((product) => {
+                            const size = pendingPizzaVariant()?.size
+                            const variant = activeVariantForSize(product, size)
+                            const price = Number(variant?.price || 0)
+                            return (
+                              <option key={product.id} value={product.id}>
+                                {product.nombre || product.name} · Q{price.toFixed(2)}
+                              </option>
+                            )
+                          })}
+                        </select>
+                      </label>
+                    )}
+                    {configuracionPendiente.halfMode === "half" && pendingHalfChoices().length === 0 && (
+                      <p style={mutedStyle}>No hay otra pizza activa con este tamaño.</p>
+                    )}
                   </div>
                 )}
                 {getActiveProductModifiers(itemPendiente).length > 0 && (
@@ -5503,7 +5630,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
                 ) : null}
                 <div style={buttonRowStyle}>
                   <button type="button" onClick={() => confirmarAgregarItem()} style={primaryButtonStyle}>Agregar a la orden</button>
-                  <button type="button" onClick={() => { setItemPendiente(null); setConfiguracionPendiente({ variantId: "", modifierKeys: [], customNote: "", optionSelections: {} }) }} style={dangerButtonStyle}>Cancelar</button>
+                  <button type="button" onClick={() => { setItemPendiente(null); setConfiguracionPendiente(emptyProductConfiguration) }} style={dangerButtonStyle}>Cancelar</button>
                 </div>
               </div>
             </div>

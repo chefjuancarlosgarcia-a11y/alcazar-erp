@@ -1,7 +1,6 @@
 /*
- * FUTURE — Mitad y mitad (venta configurable, sin schema aún):
- * Pizza: tamaño; completa vs mitad y mitad; mitad izq/der sabor; precio; receta proporcional por mitad.
- * Alitas: cantidad; un sabor vs mitad y mitad; ej. 10 alitas = 5 BBQ + 5 Buffalo; receta proporcional por sabor.
+ * Pizza mitad y mitad: frontend/src/utils/posPizzaHalf.js y pos_products.allow_half_and_half.
+ * FUTURE — Alitas: cantidad; un sabor vs mitad y mitad; ej. 10 alitas = 5 BBQ + 5 Buffalo; receta proporcional por sabor.
  */
 
 export const OPTION_SELECTION_MODES = [
