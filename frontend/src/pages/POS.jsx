@@ -84,6 +84,14 @@ import {
 } from "../utils/posCatalogPerformance"
 import { getProductionTickets } from "../services/productionTicketsService"
 import {
+  deletePosFloorTable,
+  deletePosFloorZone,
+  getPosFloorLayout,
+  migrateLocalFloorLayout,
+  sanitizeManualTableStatus,
+  savePosFloorLayout
+} from "../services/posFloorPlanService"
+import {
   addItemToOrder,
   clearDraftItems,
   clearLegacyPOSOrders,
