@@ -1013,16 +1013,26 @@
   position: fixed;
   inset: 0;
   z-index: 1200;
-  display: grid;
-  place-items: center;
-  padding: var(--erp-space-16);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  box-sizing: border-box;
+  padding:
+    max(var(--erp-space-16), env(safe-area-inset-top))
+    max(var(--erp-space-16), env(safe-area-inset-right))
+    max(var(--erp-space-16), env(safe-area-inset-bottom))
+    max(var(--erp-space-16), env(safe-area-inset-left));
   background: rgba(2, 6, 23, 0.72);
 }
 
 .split-payment-modal {
   width: min(1100px, 100%);
-  max-height: 92vh;
-  overflow: auto;
+  max-height: none;
+  margin: auto;
+  box-sizing: border-box;
+  overflow: visible;
   display: grid;
   gap: var(--erp-space-16);
   padding: var(--erp-space-16);
@@ -1296,6 +1306,11 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--erp-space-8);
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  padding-top: var(--erp-space-8);
+  background: #0f172a;
 }
 
 /* Tablet */
@@ -1478,5 +1493,36 @@
 
   .cashier-denomination-grid {
     grid-template-columns: repeat(2, 1fr);
+  }
+
+  .cashier-charge-terminal {
+    padding-bottom: calc(80px + env(safe-area-inset-bottom));
+  }
+
+  .cashier-confirm-pay {
+    position: fixed;
+    left: max(var(--erp-space-16), env(safe-area-inset-left));
+    right: max(var(--erp-space-16), env(safe-area-inset-right));
+    bottom: max(var(--erp-space-8), env(safe-area-inset-bottom));
+    z-index: 30;
+    width: auto;
+    max-width: none;
+  }
+
+  .cashier-payment-method,
+  .split-payment-columns,
+  .split-payment-method-row {
+    grid-template-columns: 1fr;
+  }
+
+  .cashier-actions button,
+  .split-payment-footer button {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
+  .split-payment-items {
+    max-height: none;
+    overflow: visible;
   }
 }

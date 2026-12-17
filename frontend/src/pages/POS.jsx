@@ -5920,9 +5920,43 @@ const orderItemBadgeStyle = { padding: "4px 8px", borderRadius: "999px", fontSiz
 const modifierTextStyle = { display: "block", color: "#fef3c7", marginTop: "4px" }
 const auditBoxStyle = { display: "grid", gap: "3px", padding: "8px", borderRadius: "8px", background: "var(--erp-surface-2)", color: "var(--erp-text-secondary)", width: "100%" }
 const editSentModifierStyle = { display: "grid", gap: "8px", width: "100%", marginTop: "8px" }
-const modalOverlayStyle = { position: "fixed", inset: 0, background: "rgba(2, 6, 23, .72)", display: "grid", placeItems: "center", zIndex: 40, padding: "20px" }
-const modifierModalStyle = { width: "min(560px, 100%)", display: "grid", gap: "14px", padding: "20px", borderRadius: "14px", border: "1px solid var(--erp-border)", background: "var(--erp-surface)", boxShadow: "0 24px 60px rgba(0,0,0,.38)" }
-const deliveryWizardModalStyle = { width: "min(720px, 100%)", maxHeight: "92vh", overflow: "auto", display: "grid", gap: "14px", padding: "20px", borderRadius: "14px", border: "1px solid #0ea5a4", background: "var(--erp-surface)", boxShadow: "0 24px 60px rgba(0,0,0,.42)" }
+const modalOverlayStyle = {
+  position: "fixed",
+  inset: 0,
+  background: "rgba(2, 6, 23, .72)",
+  zIndex: 40,
+  display: "flex",
+  justifyContent: "center",
+  alignItems: "flex-start",
+  overflow: "auto",
+  WebkitOverflowScrolling: "touch",
+  boxSizing: "border-box",
+  padding: "max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left))"
+}
+const modifierModalStyle = {
+  width: "min(560px, 100%)",
+  boxSizing: "border-box",
+  margin: "auto",
+  display: "grid",
+  gap: "14px",
+  padding: "20px",
+  borderRadius: "14px",
+  border: "1px solid var(--erp-border)",
+  background: "var(--erp-surface)",
+  boxShadow: "0 24px 60px rgba(0,0,0,.38)"
+}
+const deliveryWizardModalStyle = {
+  width: "min(720px, 100%)",
+  boxSizing: "border-box",
+  margin: "auto",
+  display: "grid",
+  gap: "14px",
+  padding: "20px",
+  borderRadius: "14px",
+  border: "1px solid #0ea5a4",
+  background: "var(--erp-surface)",
+  boxShadow: "0 24px 60px rgba(0,0,0,.42)"
+}
 const deliveryWizardStepsStyle = { display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: "7px" }
 const wizardStepStyle = { padding: "8px", borderRadius: "8px", border: "1px solid var(--erp-border)", color: "var(--erp-text-secondary)", textAlign: "center", fontSize: ".78rem", fontWeight: 800 }
 const activeWizardStepStyle = { ...wizardStepStyle, borderColor: "#0ea5a4", background: "var(--erp-primary-soft)", color: "var(--erp-accent)" }
