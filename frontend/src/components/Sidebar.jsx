@@ -26,6 +26,7 @@ const hrSubmenu = [
 
 const posSubmenu = [
   { roles: ["admin", "gerente", "gerente_general", "mesero", "supervisor", "caja"], to: "/pos?section=pos", label: "Punto de Venta" },
+  { roles: ["admin", "gerente", "gerente_general", "mesero", "supervisor", "caja"], to: "/pos/comandas", label: "Comandas" },
   { roles: ["admin", "gerente", "gerente_general", "supervisor"], to: "/pos?section=agregar-item", label: "Agregar platillo" },
   { roles: ["admin", "gerente", "gerente_general", "gerente_operaciones"], to: "/pos?section=categorias", label: "Secciones del menú" },
   { roles: ["admin", "gerente", "gerente_general", "gerente_operaciones"], to: "/pos?section=croquis", label: "Plano del restaurante" }
@@ -65,7 +66,7 @@ function Sidebar({ compact = false, mobile = false, onNavigate }) {
         ? "hr"
         : location.pathname === "/finance"
           ? "finance"
-        : location.pathname === "/pos"
+        : location.pathname === "/pos" || location.pathname.startsWith("/pos/")
           ? "pos"
           : location.pathname.startsWith("/settings")
             ? "settings"
@@ -73,7 +74,8 @@ function Sidebar({ compact = false, mobile = false, onNavigate }) {
               ? "settings"
               : null
   )
-  const visibleSubmenu = ["/inventory", "/hr", "/finance", "/pos"].includes(location.pathname) || location.pathname.startsWith("/settings") || location.pathname.startsWith("/operations-center") ? openSubmenu : null
+  const onPosRoute = location.pathname === "/pos" || location.pathname.startsWith("/pos/")
+  const visibleSubmenu = ["/inventory", "/hr", "/finance"].includes(location.pathname) || onPosRoute || location.pathname.startsWith("/settings") || location.pathname.startsWith("/operations-center") ? openSubmenu : null
   const allowedItems = navigationItems.filter((item) => canAccess(item.module))
   const allowedInventorySubmenu = getAllowedInventorySubmenu(user?.role)
   const allowedPosSubmenu = posSubmenu.filter((item) => submenuAllowsRole(item.roles, user?.role))
@@ -107,7 +109,9 @@ function Sidebar({ compact = false, mobile = false, onNavigate }) {
     return (
       <div style={submenuStyle}>
         {items.map((subitem) => {
-          const isSubActive = location.pathname + location.search === subitem.to || (subitem.to === "/pos?section=pos" && location.pathname === "/pos" && !location.search)
+          const isSubActive = subitem.to === "/pos/comandas"
+            ? location.pathname === "/pos/comandas" || location.pathname.startsWith("/pos/comandas/")
+            : location.pathname + location.search === subitem.to || (subitem.to === "/pos?section=pos" && location.pathname === "/pos" && !location.search)
           return (
             <NavLink
               className={`erp-sidebar-subitem ${isSubActive ? "active" : ""}`}

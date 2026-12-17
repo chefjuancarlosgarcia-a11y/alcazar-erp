@@ -2561,6 +2561,14 @@
   font-size: 0.82rem;
 }
 
+.pos-classic-channel-toggle button.pos-classic-archive-link {
+  min-height: 48px;
+  padding: 0 16px;
+  border-radius: 12px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
 .pos-classic-channel-toggle button,
 .pos-zone-tabs button {
   min-height: 44px;

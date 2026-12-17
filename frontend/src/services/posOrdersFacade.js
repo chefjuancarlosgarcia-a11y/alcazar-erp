@@ -42,6 +42,8 @@ export const getActiveOrdersForTables = (...args) => call("getActiveOrdersForTab
 export const getOpenOrderByTable = (...args) => call("getOpenOrderByTable", ...args)
 export const getTableOrderEvents = (...args) => call("getTableOrderEvents", ...args)
 export const getOrderWithItems = (...args) => call("getOrderWithItems", ...args)
+export const listPosOrderArchive = (...args) => call("listPosOrderArchive", ...args)
+export const getPosOrderDossier = (...args) => call("getPosOrderDossier", ...args)
 export const getTableOrderHistory = (...args) => call("getTableOrderHistory", ...args)
 export const markOrderItemServed = (...args) => call("markOrderItemServed", ...args)
 export const fetchFloorLayout = (...args) => call("fetchFloorLayout", ...args)

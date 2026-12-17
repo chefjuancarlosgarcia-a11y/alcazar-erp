@@ -2,6 +2,7 @@ import PosProductQuickSearch from "./PosProductQuickSearch"
 
 export default function PosServiceTerminal({
   stationMode = false,
+  onOpenArchive = null,
   notices,
   categories,
   activeCategoryId,
@@ -101,6 +102,11 @@ export default function PosServiceTerminal({
               </div>
             </div>
             <div className="pos-classic-channel-toggle" role="group" aria-label="Otros canales de venta">
+              {typeof onOpenArchive === "function" && (
+                <button type="button" className="pos-classic-archive-link" onClick={onOpenArchive}>
+                  Comandas
+                </button>
+              )}
               {salesChannels.filter((channel) => channel.id !== "dine_in").map((channel) => (
                 <button
                   key={channel.id}

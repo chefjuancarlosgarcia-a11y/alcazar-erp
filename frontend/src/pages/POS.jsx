@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { useLocation } from "react-router-dom"
+import { useLocation, useNavigate } from "react-router-dom"
 import { useAuth } from "../context/AuthContext"
 import useSupabaseRealtime from "../hooks/useSupabaseRealtime"
 import { useErpPerfModule } from "../hooks/useErpPerfModule"
@@ -836,6 +836,7 @@ function stationOrderOwnerConflict(order, stationMode) {
 
 function POS({ stationMode = false, stationPosPort = null, onStationTerminalAction = null }) {
   const location = useLocation()
+  const navigate = useNavigate()
   const { user, loading: authLoading } = useAuth()
   const ordersPort = usePosOrdersPort()
   const params = new URLSearchParams(location.search)
@@ -952,6 +953,8 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
   const realtimeNoticeTimerRef = useRef(null)
   const tableLiveRefreshTimerRef = useRef(null)
   const refreshTableLiveRef = useRef(null)
+  const resumeOrderRequestRef = useRef("")
+  const resumeOrderLoaderRef = useRef(null)
   const quickSearchRef = useRef(null)
   const activeOrderIdRef = useRef("")
   const ordenMesaRef = useRef(null)
@@ -1633,6 +1636,25 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     bootstrapFloorLayout()
     return () => { cancelled = true }
   }, [applyHydratedLayout, ordersPort, stationMode])
+
+  const resumeOrderId = section === "pos" ? (params.get("order") || "") : ""
+
+  useEffect(() => {
+    if (!resumeOrderId) {
+      resumeOrderRequestRef.current = ""
+      return undefined
+    }
+    if (authLoading || (!user && !stationMode)) return undefined
+    if (resumeOrderRequestRef.current === resumeOrderId) return undefined
+    resumeOrderRequestRef.current = resumeOrderId
+    let cancelled = false
+    const loader = resumeOrderLoaderRef.current
+    if (loader) loader(resumeOrderId, () => cancelled)
+    return () => {
+      cancelled = true
+      if (resumeOrderRequestRef.current === resumeOrderId) resumeOrderRequestRef.current = ""
+    }
+  }, [resumeOrderId, authLoading, user, stationMode])
 
   useSupabaseRealtime({
     table: "pos_floor_zones",
@@ -2319,6 +2341,53 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
     setOrderEvents(events.data || [])
     sincronizarEstadoVisualMesa(tableData, order)
     return order
+  }
+
+  resumeOrderLoaderRef.current = async (orderId, isCancelled) => {
+    const result = await getOrderWithItems(orderId)
+    if (isCancelled()) return
+    const order = result.data
+    const active = order && ["open", "sent", "awaiting_bill", "sent_to_cashier", "partially_paid"].includes(order.status)
+    if (result.error || !order || !active) {
+      navigate(
+        stationMode ? `/station/pos?view=comandas&order=${orderId}` : `/pos/comandas/${orderId}`,
+        { replace: true }
+      )
+      return
+    }
+    const ownerConflict = stationOrderOwnerConflict(order, stationMode)
+    if (ownerConflict) {
+      setOrdenError(ownerConflict)
+      setCurrentOrder(null)
+      setActiveOrderId("")
+      setOrden([])
+      navigate(stationMode ? "/station/pos" : "/pos?section=pos", { replace: true })
+      return
+    }
+    const table = {
+      areaId: order.area_id || order.areaId || "",
+      mesaId: order.table_id || order.tableId || "",
+      areaNombre: order.area_name || order.area || "",
+      mesaNumero: order.table_name || order.tableName || "Pedido"
+    }
+    if (table.areaId) setAreaActivaId(table.areaId)
+    setSalesChannel(order.sales_channel || "dine_in")
+    setOrdenMesa(table)
+    setOrdenError("")
+    setOrdenMessage("")
+    setOrderDetail(null)
+    setMesaCargando(true)
+    try {
+      const loaded = await cargarMesaDesdeSupabase(table, order.id)
+      if (isCancelled()) return
+      restaurarComensalesDesdeOrden(loaded || order)
+      setPosStep(resolverPasoPos(loaded || order))
+    } catch (error) {
+      if (!isCancelled()) setOrdenError(`No se pudo abrir el servicio: ${error.message}`)
+    } finally {
+      if (!isCancelled()) setMesaCargando(false)
+    }
+    if (!isCancelled()) navigate(stationMode ? "/station/pos" : "/pos?section=pos", { replace: true })
   }
 
   refreshTableLiveRef.current = refreshSelectedTableLive
@@ -5294,6 +5363,7 @@ function POS({ stationMode = false, stationPosPort = null, onStationTerminalActi
         <>
           <PosClassicOperation
             stationMode={stationMode}
+            onOpenArchive={() => navigate(stationMode ? "/station/pos?view=comandas" : "/pos/comandas")}
             floorLayoutLoading={floorLayoutLoading}
             floorPlanLoadFailed={floorPlanLoadFailed}
             onRetryFloorLoad={() => reloadFloorFromCloud(false)}

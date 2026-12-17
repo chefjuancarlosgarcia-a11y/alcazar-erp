@@ -3,6 +3,7 @@ import { PosProductGrid, PosTicketPanel } from "./PosTicketPanel"
 
 export default function PosClassicOperation({
   stationMode = false,
+  onOpenArchive = null,
   floorLayoutLoading = false,
   floorPlanLoadFailed = false,
   onRetryFloorLoad = null,
@@ -127,6 +128,7 @@ export default function PosClassicOperation({
     <>
       <PosServiceTerminal
         stationMode={stationMode}
+        onOpenArchive={onOpenArchive}
         notices={(
           <>
             {POS_DEBUG && puedeVerAuditoria && <div style={successInlineStyle}>Catálogo oficial conectado y consumo por receta activo.</div>}

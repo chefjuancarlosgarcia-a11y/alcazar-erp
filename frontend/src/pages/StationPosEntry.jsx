@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react"
+import { useSearchParams } from "react-router-dom"
 import { useAuth } from "../context/AuthContext"
 import { BRANDING } from "../branding"
 import OperationalStationPinGate from "../components/OperationalStationPinGate"
@@ -19,9 +20,12 @@ import { isOperatorSessionExpired } from "../services/operationalOperatorIdle"
 import "./StationPosEntry.css"
 
 const POS = lazy(() => import("./POS"))
+const PosOrderArchive = lazy(() => import("./PosOrderArchive"))
 
 export default function StationPosEntry() {
   const { stationDeviceContext } = useAuth()
+  const [searchParams] = useSearchParams()
+  const showArchive = searchParams.get("view") === "comandas"
   const [posEnabled, setPosEnabled] = useState(null)
   const [sessionToken, setSessionToken] = useState(() => loadOperatorSessionToken())
   const [operatorMeta, setOperatorMeta] = useState(() => loadOperatorSessionMeta())
@@ -120,7 +124,11 @@ export default function StationPosEntry() {
       </header>
       <Suspense fallback={<p>Cargando POS…</p>}>
         <PosOrdersPortProvider port={facadePort}>
-          <POS stationMode stationPosPort={posPort} onStationTerminalAction={handleOperatorLocked} />
+          {showArchive ? (
+            <PosOrderArchive stationMode />
+          ) : (
+            <POS stationMode stationPosPort={posPort} onStationTerminalAction={handleOperatorLocked} />
+          )}
         </PosOrdersPortProvider>
       </Suspense>
     </section>

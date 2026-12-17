@@ -255,6 +255,41 @@ export async function getOrderWithItems(orderId) {
   )
 }
 
+export async function listPosOrderArchive({
+  from = null,
+  to = null,
+  scope = "active",
+  channel = null,
+  search = null,
+  limit = 50,
+  offset = 0
+} = {}) {
+  const { data, error } = await withTimeout(
+    supabase.rpc("list_pos_order_archive", {
+      p_from: from,
+      p_to: to,
+      p_scope: scope,
+      p_channel: channel,
+      p_search: search,
+      p_limit: limit,
+      p_offset: offset
+    }),
+    15000,
+    "listar comandas"
+  )
+  return { data: data || null, error, message: error ? formatSupabaseError(error) : "" }
+}
+
+export async function getPosOrderDossier(orderId) {
+  if (!orderId) return { data: null, error: new Error("La orden POS no existe."), message: "La orden POS no existe." }
+  const { data, error } = await withTimeout(
+    supabase.rpc("get_pos_order_dossier", { p_order_id: orderId }),
+    15000,
+    "cargar ficha de comanda"
+  )
+  return { data: data || null, error, message: error ? formatSupabaseError(error) : "" }
+}
+
 export async function getOrderEvents(orderId) {
   if (!orderId) return { data: [], error: null }
   const { data, error } = await withTimeout(

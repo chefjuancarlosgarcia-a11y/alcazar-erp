@@ -316,6 +316,38 @@ export function createStationPosPort(operatorSessionToken, { onOperatorLocked, o
       if (error) return { data: [], error, message }
       return { data: data?.events || [], error: null, message: "" }
     },
+    async listPosOrderArchive(filters = {}) {
+      const { data, error, message } = await rpcRead(
+        token,
+        "list_station_pos_order_archive",
+        {
+          p_operator_session_token: token,
+          p_from: filters.from || null,
+          p_to: filters.to || null,
+          p_scope: filters.scope || "active",
+          p_channel: filters.channel || null,
+          p_search: filters.search || null,
+          p_limit: filters.limit || 50,
+          p_offset: filters.offset || 0
+        },
+        "listar comandas estación"
+      )
+      if (error) return { data: null, error, message }
+      return { data, error: null, message: "" }
+    },
+    async getPosOrderDossier(orderId) {
+      const { data, error, message } = await rpcRead(
+        token,
+        "get_station_pos_order_dossier",
+        {
+          p_operator_session_token: token,
+          p_order_id: orderId
+        },
+        "cargar ficha de comanda estación"
+      )
+      if (error) return { data: null, error, message }
+      return { data, error: null, message: "" }
+    },
     async addItemToOrder(orderId, product, quantity = 1, notesOrOptions = "") {
       const options = typeof notesOrOptions === "string" ? { notes: notesOrOptions } : (notesOrOptions || {})
       const payload = {
@@ -518,6 +550,8 @@ export function createStationPosOrdersFacadeAdapter(port) {
     getTableOrderHistory: (id) => port.getTableOrderHistory(id),
     getTableOrderEvents: (id) => port.getTableOrderEvents(id),
     getOrderEvents: (id) => port.getOrderEvents(id),
+    listPosOrderArchive: (filters) => port.listPosOrderArchive(filters),
+    getPosOrderDossier: (id) => port.getPosOrderDossier(id),
     addItemToOrder: (...args) => port.addItemToOrder(...args),
     clearDraftItems: (...args) => port.clearDraftItems(...args),
     removeOrderItem: (...args) => port.removeOrderItem(...args),

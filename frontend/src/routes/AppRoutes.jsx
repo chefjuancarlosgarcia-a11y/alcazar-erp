@@ -48,6 +48,7 @@ const HR = lazyWithPerformanceLogging("hr", () => import("../pages/HR"))
 const InventoryRoute = lazyWithPerformanceLogging("inventory", () => import("./InventoryRoute"))
 const RequisitionsPage = lazyWithPerformanceLogging("requisitions", () => import("../pages/RequisitionsPage"))
 const POS = lazyWithPerformanceLogging("pos", () => import("../pages/POS"))
+const PosOrderArchive = lazyWithPerformanceLogging("pos_comandas", () => import("../pages/PosOrderArchive"))
 const Cashier = lazyWithPerformanceLogging("cash", () => import("../pages/Cashier"))
 const CashManagement = lazyWithPerformanceLogging("cash_control", () => import("../pages/CashManagement"))
 const Production = lazyWithPerformanceLogging("production", () => import("../pages/Production"))
@@ -113,6 +114,8 @@ function AppRoutes() {
             <Route path="/dashboard" element={<ProtectedRoute module="dashboard"><Dashboard /></ProtectedRoute>} />
             <Route path="/inventory" element={<InventoryRoute />} />
             <Route path="/requisitions" element={<ProtectedRoute module="requisitions"><RequisitionsPage /></ProtectedRoute>} />
+            <Route path="/pos/comandas" element={<ProtectedRoute module="pos"><PosOrderArchive /></ProtectedRoute>} />
+            <Route path="/pos/comandas/:orderId" element={<ProtectedRoute module="pos"><PosOrderArchive /></ProtectedRoute>} />
             <Route path="/pos" element={<ProtectedRoute module="pos"><POS /></ProtectedRoute>} />
             <Route path="/cash" element={<ProtectedRoute module="cash"><Cashier /></ProtectedRoute>} />
             <Route path="/cashier" element={<ProtectedRoute module="cash"><Cashier /></ProtectedRoute>} />
