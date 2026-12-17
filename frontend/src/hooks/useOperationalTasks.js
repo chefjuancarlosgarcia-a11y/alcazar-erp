@@ -320,7 +320,7 @@ export async function assignOperationalTaskMembers(taskId, payload) {
 
 
 
-export function useAssignableProfiles() {
+export function useAssignableProfiles({ enabled = true } = {}) {
 
   const [profiles, setProfiles] = useState([])
 
@@ -350,9 +350,11 @@ export function useAssignableProfiles() {
 
   useEffect(() => {
 
+    if (!enabled) return undefined
+
     refresh()
 
-  }, [refresh])
+  }, [refresh, enabled])
 
 
 

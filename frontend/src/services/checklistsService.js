@@ -1,8 +1,22 @@
 import { supabase } from "../lib/supabase"
+import { CACHE_KEYS, CACHE_TTL } from "./cacheConfig"
+import { cachedQuery } from "./queryCache"
+import {
+  CHECKLIST_BUCKET_PAGE_SIZE,
+  checklistRunHasItems,
+  enterChecklistHoy as enterChecklistHoyWithDb,
+  getChecklistRunWithItems as getChecklistRunWithItemsWithDb,
+  listOperationalDaySummaries as listOperationalDaySummariesWithDb,
+  loadChecklistBucket as loadChecklistBucketWithDb,
+  mergeOperationalDayRuns,
+  roleNeedsChecklistProfileDirectory,
+  searchChecklistHistory as searchChecklistHistoryWithDb,
+  submitChecklistRun as submitChecklistRunWithDb,
+  upsertChecklistRun
+} from "./checklistEntry"
 import {
   getChecklistOperationalDate,
   getChecklistTodayDateCandidates,
-  isChecklistTemplateDueOnDate,
   normalizeChecklistRunDate,
   normalizeChecklistRunStatus,
   shouldEnsureChecklistRunForOperationalDate
@@ -13,6 +27,34 @@ import {
   checklistAssignmentMatchesRun
 } from "../utils/checklistAssignment"
 import { buildChecklistModuleAudit } from "../utils/checklistModuleAudit"
+
+export {
+  CHECKLIST_BUCKET_PAGE_SIZE,
+  checklistRunHasItems,
+  mergeOperationalDayRuns,
+  roleNeedsChecklistProfileDirectory,
+  upsertChecklistRun
+}
+
+export function enterChecklistHoy(now) {
+  return enterChecklistHoyWithDb(supabase, now)
+}
+
+export function listOperationalDaySummaries(date) {
+  return listOperationalDaySummariesWithDb(supabase, date)
+}
+
+export function getChecklistRunWithItems(runId) {
+  return getChecklistRunWithItemsWithDb(supabase, runId)
+}
+
+export function loadChecklistBucket(bucket, options) {
+  return loadChecklistBucketWithDb(supabase, bucket, options)
+}
+
+export function searchChecklistHistory(filters) {
+  return searchChecklistHistoryWithDb(supabase, filters)
+}
 
 const TEMPLATE_SELECT = "*, checklist_template_items(*)"
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -30,14 +72,6 @@ const RUN_SELECT = RUN_SELECT_EXTENDED
 const INCIDENT_SELECT = "*, checklist_runs(run_date, area, checklist_templates(title)), checklist_run_items(title, response_type, checked, response_text, response_number, photo_url, comment), profiles!checklist_incidents_reported_by_fkey(full_name, username)"
 const MANAGEMENT_ALERT_SELECT = "*, checklist_runs(run_date, area, checklist_templates(title)), sender:sender_profile_id(full_name, username)"
 
-function guatemalaDateString(date = new Date()) {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Guatemala",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  }).format(date)
-}
 const RRULE_DAY_TO_ISO = { MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6, SU: 7 }
 const ISO_TO_RRULE_DAY = { 1: "MO", 2: "TU", 3: "WE", 4: "TH", 5: "FR", 6: "SA", 7: "SU" }
 
@@ -628,8 +662,8 @@ export async function createChecklistRunFromTemplate(templateId, assignmentPaylo
   }
   if (!options.skipReload) {
     window.dispatchEvent(new CustomEvent("notifications-updated"))
-    const result = await getChecklistRuns({ date: runDate })
-    return { data: { ...(result.data.find((item) => item.id === run.id) || run), existedAlready }, error: result.error }
+    const result = await getChecklistRunWithItemsWithDb(supabase, run.id)
+    return { data: { ...(result.data || run), existedAlready }, error: result.error }
   }
   return { data: { ...run, existedAlready }, error: null }
 }
@@ -1068,29 +1102,8 @@ export async function startChecklistRun(runId) {
 }
 
 export async function completeChecklistRun(runId) {
-  const { data: run, error: runError } = await supabase
-    .from("checklist_runs")
-    .select(RUN_SELECT)
-    .eq("id", runId)
-    .single()
-  if (runError) return { data: null, error: runError }
-
-  const missing = (run.checklist_run_items || []).filter((item) => {
-    const jsonValue = item.response_json && Object.keys(item.response_json).length > 0
-    const answeredNo = String(item.response_text || "").toLowerCase() === "no"
-    const hasValue = item.checked || item.response_text || item.response_number != null || item.response_date || item.response_time || item.photo_url || jsonValue
-    const missingRequired = item.is_required && !hasValue
-    const missingPhoto = (item.response_type === "photo" || item.requires_photo || (item.require_photo_on_no && answeredNo)) && !item.photo_url
-    const missingComment = (item.requires_comment || (item.require_comment_on_no && answeredNo)) && !item.comment
-    return missingRequired || missingPhoto || missingComment
-  })
-  if (missing.length) return { data: null, error: { message: "Completa los items obligatorios antes de finalizar." } }
-
-  const submitResult = await supabase.rpc("submit_checklist_run_for_review", { p_run_id: runId })
-  if (submitResult.error) return { data: null, error: submitResult.error }
-  const { data, error } = await supabase.from("checklist_runs").select(RUN_SELECT).eq("id", runId).single()
-  if (!error) await supabase.rpc("mark_checklist_notifications_read", { p_run_id: runId })
-  return { data: orderRun(data), error }
+  const result = await submitChecklistRunWithDb(supabase, runId)
+  return { data: result.data ? orderRun(result.data) : null, error: result.error }
 }
 
 export async function approveChecklistRun(runId, reviewNotes = "") {
@@ -1109,8 +1122,7 @@ export async function rejectChecklistRun(runId, reviewNotes) {
 }
 
 export async function getChecklistDashboardStats() {
-  const today = guatemalaDateString()
-  const { data, error } = await getChecklistRuns({ date: today })
+  const { data, error } = await listOperationalDaySummariesWithDb(supabase)
   if (error) return { data: null, error }
   const runs = data || []
   const completed = runs.filter((run) => run.status === "completed").length
@@ -1144,13 +1156,18 @@ export async function logChecklistSessionAudit({
 }
 
 export async function getChecklistProfiles({ includeInactive = false } = {}) {
-  let query = supabase
-    .from("profiles")
-    .select("id, full_name, username, role, area_name, status, supervisor_profile_id")
-    .order("full_name", { ascending: true })
-  if (!includeInactive) query = query.eq("status", "active")
-  const { data, error } = await query
-  return { data: data || [], error }
+  const cacheKey = includeInactive
+    ? `${CACHE_KEYS.CHECKLIST_PROFILES}:all`
+    : CACHE_KEYS.CHECKLIST_PROFILES
+  return cachedQuery(cacheKey, async () => {
+    let query = supabase
+      .from("profiles")
+      .select("id, full_name, username, role, area_name, status, supervisor_profile_id")
+      .order("full_name", { ascending: true })
+    if (!includeInactive) query = query.eq("status", "active")
+    const { data, error } = await query
+    return { data: data || [], error }
+  }, CACHE_TTL.REPORT_CATALOG)
 }
 
 export async function assignChecklistRunReplacement(runId, replacementProfileId, reason, notes = "") {

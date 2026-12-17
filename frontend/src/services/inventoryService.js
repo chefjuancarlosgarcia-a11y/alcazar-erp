@@ -142,6 +142,51 @@ async function queryItems(activeOnly = false) {
   return { data: rows.map(mapItem), error: null, totalCount }
 }
 
+export const INVENTORY_CATALOG_PAGE_SIZE = 24
+
+export async function getInventoryCatalogPage({
+  search = "",
+  areaId = null,
+  activeOnly = null,
+  status = null,
+  hideZero = false,
+  limit = INVENTORY_CATALOG_PAGE_SIZE,
+  offset = 0
+} = {}) {
+  const { data, error } = await withInventoryTimeout(
+    supabase.rpc("list_inventory_catalog_page", {
+      p_limit: limit,
+      p_offset: offset,
+      p_search: search?.trim() || null,
+      p_area_id: areaId && areaId !== "todos" ? areaId : null,
+      p_active: activeOnly === true ? true : activeOnly === false ? false : null,
+      p_status: status && status !== "todos" ? status : null,
+      p_hide_zero: Boolean(hideZero)
+    })
+  )
+  if (error) {
+    return {
+      data: [],
+      total: 0,
+      investment: 0,
+      metrics: { stocked: 0, low: 0, empty: 0 },
+      error: mapInventoryError(error)
+    }
+  }
+  const payload = data || {}
+  return {
+    data: (Array.isArray(payload.items) ? payload.items : []).map(mapItem),
+    total: Number(payload.total || 0),
+    investment: Number(payload.investment || 0),
+    metrics: {
+      stocked: Number(payload.metrics?.stocked || 0),
+      low: Number(payload.metrics?.low || 0),
+      empty: Number(payload.metrics?.empty || 0)
+    },
+    error: null
+  }
+}
+
 export function getInventoryItems() {
   return queryItems()
 }
@@ -289,7 +334,7 @@ export async function getItemStockByArea(itemId) {
 }
 
 export async function getInventoryMovements(filters = {}) {
-  let query = supabase.from("inventory_movements").select("*").order("created_at", { ascending: false })
+  let query = supabase.from("inventory_movements").select("*, item:inventory_items(id,name)").order("created_at", { ascending: false })
   const testFilter = filters.testFlowFilter ?? (filters.includeTest ? "all" : "real")
   if (testFilter === "real") query = query.eq("is_test", false)
   else if (testFilter === "test") query = query.eq("is_test", true)

@@ -17,10 +17,6 @@ function empty(data, error = null) {
 
 const REQUISITION_WORKFLOW_PENDING_STATUSES = ["draft", "pending", "approved"]
 const REQUISITION_PARTIAL_STATUSES = ["partially_fulfilled", "pending_fulfillment"]
-const REQUISITION_OPEN_STATUSES = [
-  ...REQUISITION_WORKFLOW_PENDING_STATUSES,
-  ...REQUISITION_PARTIAL_STATUSES
-]
 
 function summarizeRequisitionStatuses(rows = []) {
   const countByStatuses = (statuses) => rows.filter((row) => statuses.includes(row.status)).length
@@ -75,21 +71,6 @@ function rangeForPreset(preset) {
   return getReportDateRange({ preset })
 }
 
-function previousRange(range) {
-  const start = new Date(range.start)
-  const end = new Date(range.end)
-  const duration = end.getTime() - start.getTime()
-  const previousEnd = new Date(start.getTime() - 1)
-  const previousStart = new Date(previousEnd.getTime() - duration)
-  return { start: previousStart.toISOString(), end: previousEnd.toISOString() }
-}
-
-function growth(current, previous) {
-  if (!previous && !current) return 0
-  if (!previous) return current > 0 ? 100 : 0
-  return ((current - previous) / previous) * 100
-}
-
 function withDates(query, filters, column = "created_at") {
   const range = getReportDateRange(filters)
   return query.gte(column, range.start).lte(column, range.end)
@@ -108,17 +89,6 @@ async function fetchOrders(filters = {}) {
   return { data: Array.isArray(data) ? data.filter((row) => row && typeof row === "object") : [], error }
 }
 
-async function fetchOrdersByRange(range) {
-  const { data, error } = await supabase
-    .from("pos_orders")
-    .select("*, items:pos_order_items(*)")
-    .neq("status", "cancelled")
-    .gte("created_at", range.start)
-    .lte("created_at", range.end)
-    .order("created_at", { ascending: false })
-  return { data: Array.isArray(data) ? data.filter((row) => row && typeof row === "object") : [], error }
-}
-
 async function fetchProducts() {
   return cachedQuery(CACHE_KEYS.POS_PRODUCTS_REPORT, async () => {
     const { data, error } = await supabase
@@ -126,12 +96,6 @@ async function fetchProducts() {
       .select("*, recipe:standard_recipes(id, name, estimated_cost, active, production_area_id)")
     return { data: data || [], error }
   }, CACHE_TTL.REPORT_CATALOG)
-}
-
-const ACTIVE_TABLE_STATUSES = ["open", "awaiting_bill", "sent_to_cashier"]
-
-function countActiveTables(orders = []) {
-  return orders.filter((order) => ACTIVE_TABLE_STATUSES.includes(order.status)).length
 }
 
 export function buildExecutiveKPIsFromDashboardReport(reportData, { tickets = [], stock = [], requisitions = [] } = {}) {
@@ -152,113 +116,55 @@ export function buildExecutiveKPIsFromDashboardReport(reportData, { tickets = []
   }
 }
 
-async function fetchCommandCenterSupportMetrics() {
-  const [tickets, stock, requisitions] = await Promise.all([
-    supabase.from("production_tickets").select("id,status").not("status", "in", "(served,cancelled)"),
-    supabase.from("area_inventory").select("quantity,minimum_quantity"),
-    supabase.from("requisitions").select("id,status").eq("is_test", false).in("status", REQUISITION_OPEN_STATUSES)
-  ])
-  return {
-    tickets: tickets.data || [],
-    stock: stock.data || [],
-    requisitions: requisitions.data || [],
-    error: tickets.error || stock.error || requisitions.error
-  }
+export async function getCommandCenterSnapshot() {
+  return cachedQuery(CACHE_KEYS.COMMAND_CENTER_SNAPSHOT, async () => {
+    const { data, error } = await supabase.rpc("get_command_center_snapshot")
+    if (import.meta.env.DEV && data?.current?.year) {
+      console.info("[command-center] año en SQL", {
+        total: data.current.year.total,
+        orders: data.current.year.orders,
+        control: "sum(pos_orders.total) del año calendario America/Guatemala, sin tope de 1000 filas"
+      })
+    }
+    return empty(data || null, error)
+  }, CACHE_TTL.REPORT_CATALOG)
+}
+
+export async function getCommandCenterActivity() {
+  const { data, error } = await supabase.rpc("get_command_center_activity")
+  return empty(data || { tickets: [], movements: [] }, error)
 }
 
 export async function getCommandCenterExecutiveBundle() {
-  const [reportResult, support] = await Promise.all([
-    getExecutiveDashboardReport(),
-    fetchCommandCenterSupportMetrics()
-  ])
-  const error = reportResult.error || support.error
-  const executiveReport = reportResult.data || null
+  const snapshot = await getCommandCenterSnapshot()
   return empty({
-    executiveReport,
-    kpis: buildExecutiveKPIsFromDashboardReport(executiveReport, support)
-  }, error)
+    executiveReport: snapshot.data ? {
+      current: snapshot.data.current,
+      previous: snapshot.data.previous,
+      ranges: snapshot.data.ranges,
+      activeTables: snapshot.data.activeTables
+    } : null,
+    kpis: snapshot.data?.kpis || null,
+    snapshot: snapshot.data
+  }, snapshot.error)
 }
 
-export async function getExecutiveKPIs(filters = {}) {
-  const monthFilters = { preset: "month" }
-  const [todayOrders, monthOrders, tickets, stock, requisitions] = await Promise.all([
-    fetchOrders({ preset: "today" }),
-    fetchOrders(monthFilters),
-    supabase.from("production_tickets").select("id,status").not("status", "in", "(served,cancelled)"),
-    supabase.from("area_inventory").select("quantity,minimum_quantity"),
-    supabase.from("requisitions").select("id,status").eq("is_test", false).in("status", REQUISITION_OPEN_STATUSES)
-  ])
-  const errors = [todayOrders.error, monthOrders.error, tickets.error, stock.error, requisitions.error].filter(Boolean)
-  const ordersToday = todayOrders.data || []
-  const salesToday = ordersToday.reduce((sum, order) => sum + number(order.total), 0)
-  const activeTables = countActiveTables(ordersToday)
-  const requisitionSummary = summarizeRequisitionStatuses(requisitions.data || [])
-  return empty({
-    salesToday,
-    salesMonth: (monthOrders.data || []).reduce((sum, order) => sum + number(order.total), 0),
-    ordersToday: ordersToday.length,
-    averageTicket: ordersToday.length ? salesToday / ordersToday.length : 0,
-    activeTables,
-    activeTickets: (tickets.data || []).length,
-    lowStock: (stock.data || []).filter((row) => number(row.quantity) <= number(row.minimum_quantity)).length,
-    pendingRequisitions: requisitionSummary.open,
-    workflowPendingRequisitions: requisitionSummary.pending,
-    partialRequisitions: requisitionSummary.partial,
-    range: getReportDateRange(filters)
-  }, errors[0])
+export async function getExecutiveKPIs() {
+  const snapshot = await getCommandCenterSnapshot()
+  return empty(snapshot.data?.kpis || null, snapshot.error)
 }
 
 export async function getExecutiveDashboardReport() {
-  return cachedQuery(CACHE_KEYS.EXECUTIVE_DASHBOARD, async () => {
-    const ranges = {
-      day: rangeForPreset("today"),
-      week: rangeForPreset("week"),
-      month: rangeForPreset("month"),
-      year: rangeForPreset("year")
-    }
-    const [
-      dayOrders,
-      weekOrders,
-      monthOrders,
-      yearOrders,
-      prevDayOrders,
-      prevWeekOrders,
-      prevMonthOrders,
-      prevYearOrders
-    ] = await Promise.all([
-      fetchOrdersByRange(ranges.day),
-      fetchOrdersByRange(ranges.week),
-      fetchOrdersByRange(ranges.month),
-      fetchOrdersByRange(ranges.year),
-      fetchOrdersByRange(previousRange(ranges.day)),
-      fetchOrdersByRange(previousRange(ranges.week)),
-      fetchOrdersByRange(previousRange(ranges.month)),
-      fetchOrdersByRange(previousRange(ranges.year))
-    ])
-    const errors = [dayOrders, weekOrders, monthOrders, yearOrders, prevDayOrders, prevWeekOrders, prevMonthOrders, prevYearOrders].map((item) => item.error).filter(Boolean)
-    const summarize = (orders) => {
-      const total = orders.reduce((sum, order) => sum + number(order.total), 0)
-      return { total, orders: orders.length, averageTicket: orders.length ? total / orders.length : 0 }
-    }
-    const current = {
-      day: summarize(dayOrders.data),
-      week: summarize(weekOrders.data),
-      month: summarize(monthOrders.data),
-      year: summarize(yearOrders.data)
-    }
-    const previous = {
-      day: summarize(prevDayOrders.data),
-      week: summarize(prevWeekOrders.data),
-      month: summarize(prevMonthOrders.data),
-      year: summarize(prevYearOrders.data)
-    }
-    return empty({
-      current,
-      previous,
-      ranges,
-      activeTables: countActiveTables(dayOrders.data)
-    }, errors[0])
-  }, CACHE_TTL.REPORT_CATALOG)
+  const snapshot = await getCommandCenterSnapshot()
+  if (!snapshot.data) {
+    return empty({ current: {}, previous: {}, ranges: {}, activeTables: 0 }, snapshot.error)
+  }
+  return empty({
+    current: snapshot.data.current || {},
+    previous: snapshot.data.previous || {},
+    ranges: snapshot.data.ranges || {},
+    activeTables: snapshot.data.activeTables || 0
+  }, snapshot.error)
 }
 
 export async function getSalesAnalyticsReport(filters = {}) {

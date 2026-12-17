@@ -29,7 +29,10 @@ export const CACHE_KEYS = {
   POS_PRODUCTS_ACTIVE: "pos-products:active",
   POS_PRODUCTS_PRODUCTION: "pos-products:production-ready",
   POS_PRODUCTS_REPORT: "pos-products:report",
-  EXECUTIVE_DASHBOARD: "reports:executive-dashboard"
+  EXECUTIVE_DASHBOARD: "reports:executive-dashboard",
+  COMMAND_CENTER_SNAPSHOT: "reports:command-center-snapshot",
+  TASK_ASSIGNABLE_PROFILES: "tasks:assignable-profiles",
+  CHECKLIST_PROFILES: "checklists:profiles"
 }
 
 export function unitsItemCacheKey(itemId) {

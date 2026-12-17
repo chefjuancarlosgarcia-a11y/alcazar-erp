@@ -1,24 +1,11 @@
 import { useEffect, useMemo, useState } from "react"
 import {
-  getFoodCostReport,
-  getCommandCenterExecutiveBundle,
-  getInventoryReport,
-  getOperationalAlerts,
-  getProductionReport
+  getCommandCenterActivity,
+  getCommandCenterSnapshot
 } from "../../services/reportsService"
-import {
-  getAttendanceDailyLateArrivals,
-  getAttendanceMarks,
-  getAttendanceTerminalProfiles
-} from "../../services/attendanceService"
-import { getYieldDashboardMetrics } from "../../services/yieldCostingService"
-import { computeAttendanceReportMetrics, getLocalDateString } from "../../modules/attendance/attendanceReportsHelpers"
 import {
   buildActivityTimeline,
   buildAlertList,
-  mapAttendanceMarks,
-  mapAttendanceProfiles,
-  normalizeLateRows,
   resolveOverallStatus,
   trafficLevel
 } from "./commandCenterHelpers"
@@ -31,7 +18,7 @@ export default function useCommandCenter(recentTasks = []) {
   const [executiveReport, setExecutiveReport] = useState(null)
   const [alerts, setAlerts] = useState([])
   const [production, setProduction] = useState(null)
-  const [inventory, setInventory] = useState(null)
+  const [inventory, setInventory] = useState({ out: 0, low: 0 })
   const [hr, setHr] = useState({ late: 0, absences: 0, active: 0 })
   const [costs, setCosts] = useState({
     financialImpact: 0,
@@ -39,6 +26,8 @@ export default function useCommandCenter(recentTasks = []) {
     yieldBelowMinimum: 0,
     avgFoodCost: 0
   })
+  const [activityTickets, setActivityTickets] = useState([])
+  const [activityMovements, setActivityMovements] = useState([])
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 30_000)
@@ -50,71 +39,36 @@ export default function useCommandCenter(recentTasks = []) {
     async function load() {
       setLoading(true)
       setError("")
-      const today = getLocalDateString()
       try {
-        const [
-          executiveBundle,
-          alertsResult,
-          productionResult,
-          inventoryResult,
-          yieldResult,
-          foodCostResult,
-          lateResult,
-          marksResult,
-          profilesResult
-        ] = await Promise.all([
-          getCommandCenterExecutiveBundle(),
-          getOperationalAlerts(),
-          getProductionReport({ preset: "today" }),
-          getInventoryReport({ preset: "today" }),
-          getYieldDashboardMetrics({ preset: "week" }),
-          getFoodCostReport(),
-          getAttendanceDailyLateArrivals(today),
-          getAttendanceMarks(false),
-          getAttendanceTerminalProfiles()
-        ])
-
+        const snapshot = await getCommandCenterSnapshot()
         if (!mounted) return
-
-        const loadError = [
-          executiveBundle.error,
-          alertsResult.error,
-          productionResult.error,
-          inventoryResult.error
-        ].find(Boolean)
-
-        if (loadError) {
-          setError(typeof loadError === "string" ? loadError : loadError.message || "No se pudo cargar el centro de comando.")
+        if (snapshot.error) {
+          setError(typeof snapshot.error === "string" ? snapshot.error : "No se pudo cargar el centro de comando.")
         }
-
-        setExecutiveReport(executiveBundle.data?.executiveReport || null)
-        setKpis(executiveBundle.data?.kpis || null)
-        setProduction(productionResult.data || null)
-        setInventory(inventoryResult.data || null)
-        setAlerts(buildAlertList(alertsResult.data || [], yieldResult.data?.alerts || []))
-
-        const attendanceMetrics = computeAttendanceReportMetrics({
-          asistenciaMovimientos: mapAttendanceMarks(marksResult.data || []),
-          asistenciaPerfiles: mapAttendanceProfiles(profilesResult.data || []),
-          asistenciaLlegadasTarde: normalizeLateRows(lateResult.data || []),
-          asistenciaFechaFiltro: today,
-          fechaHoy: today
+        const data = snapshot.data || {}
+        setExecutiveReport(data.current ? {
+          current: data.current,
+          previous: data.previous,
+          ranges: data.ranges,
+          activeTables: data.activeTables
+        } : null)
+        setKpis(data.kpis || null)
+        setProduction(data.production || null)
+        setInventory({
+          out: Number(data.inventory?.out || 0),
+          low: Number(data.inventory?.low || 0)
         })
-
+        setAlerts(buildAlertList(data.alerts || [], []))
         setHr({
-          late: attendanceMetrics.llegadasTarde.length,
-          absences: attendanceMetrics.faltasDelDia.length,
-          active: attendanceMetrics.colaboradoresDentroTurno.length
+          late: Number(data.hr?.late || 0),
+          absences: Number(data.hr?.absences || 0),
+          active: Number(data.hr?.active || 0)
         })
-
-        const foodRows = foodCostResult.data || []
         setCosts({
-          financialImpact: Number(yieldResult.data?.summary?.financialImpact || 0),
-          zeroCostRecipes: (alertsResult.data || []).filter((row) => row.type === "Receta sin costo").length,
-          yieldBelowMinimum: Number(yieldResult.data?.summary?.belowMinimumCount || 0),
-          avgFoodCost: foodRows.length
-            ? foodRows.reduce((sum, row) => sum + Number(row.foodCostPercent || 0), 0) / foodRows.length
-            : 0
+          financialImpact: Number(data.costs?.financialImpact || 0),
+          zeroCostRecipes: Number(data.costs?.zeroCostRecipes || 0),
+          yieldBelowMinimum: Number(data.costs?.yieldBelowMinimum || 0),
+          avgFoodCost: Number(data.costs?.avgFoodCost || 0)
         })
       } catch (loadError) {
         if (!mounted) return
@@ -127,24 +81,37 @@ export default function useCommandCenter(recentTasks = []) {
     return () => { mounted = false }
   }, [])
 
+  useEffect(() => {
+    if (loading) return undefined
+    let mounted = true
+    getCommandCenterActivity().then((result) => {
+      if (!mounted || result.error) return
+      setActivityTickets(result.data?.tickets || [])
+      setActivityMovements(result.data?.movements || [])
+    }).catch(() => {})
+    return () => { mounted = false }
+  }, [loading])
+
   const productionSummary = production?.summary || {}
   const productionActive = Number(productionSummary.pending || 0)
     + Number(productionSummary.inProduction || 0)
     + Number(productionSummary.ready || 0)
   const productionLate = Number(productionSummary.late || 0)
-  const productionAvg = production?.areas?.length
-    ? Math.round(production.areas.reduce((sum, row) => sum + Number(row.averageMinutes || 0), 0) / production.areas.length)
-    : 0
+  const productionAvg = Number(production?.averageMinutes || 0)
 
-  const inventoryOut = (inventory?.out || []).length
-  const inventoryLow = (inventory?.low || []).length
+  const inventoryOut = Number(inventory?.out || 0)
+  const inventoryLow = Number(inventory?.low || 0)
   const pendingRequisitions = Number(kpis?.pendingRequisitions || 0)
 
   const semaphores = trafficLevel(productionSummary, inventory, hr, costs)
   const overallStatus = resolveOverallStatus(alerts, semaphores)
   const activity = useMemo(
-    () => buildActivityTimeline(production, inventory, recentTasks),
-    [production, inventory, recentTasks]
+    () => buildActivityTimeline(
+      { recent: activityTickets },
+      { movements: activityMovements },
+      recentTasks
+    ),
+    [activityMovements, activityTickets, recentTasks]
   )
 
   return {

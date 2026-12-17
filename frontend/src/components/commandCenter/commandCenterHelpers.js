@@ -122,7 +122,7 @@ export function buildAlertList(operationalAlerts, yieldAlerts) {
     }))
   ]
     .sort((a, b) => (ALERT_PRIORITY[a.priority] ?? 9) - (ALERT_PRIORITY[b.priority] ?? 9))
-    .slice(0, 10)
+    .slice(0, 20)
 }
 
 export function resolveOverallStatus(alerts, semaphores) {
@@ -196,8 +196,8 @@ export function productionTraffic(summary) {
 
 export function inventoryTraffic(inventory) {
   const safe = inventory || {}
-  const out = (safe.out || []).length
-  const low = (safe.low || []).length
+  const out = Array.isArray(safe.out) ? safe.out.length : Number(safe.out ?? safe.outCount ?? 0)
+  const low = Array.isArray(safe.low) ? safe.low.length : Number(safe.low ?? safe.lowCount ?? 0)
   if (out > 0) return "red"
   if (low > 0) return "yellow"
   return "green"

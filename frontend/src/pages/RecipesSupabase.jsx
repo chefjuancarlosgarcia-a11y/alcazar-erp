@@ -9,7 +9,9 @@ import {
   createRecipe,
   deactivateRecipe,
   getInventoryItemUnitConversions,
+  getRecipeById,
   getRecipes,
+  getRecipeSummaries,
   upsertInventoryItemUnitConversion,
   updateRecipe
 } from "../services/recipesService"
@@ -86,23 +88,33 @@ function RecipesSupabase() {
   const canCreate = manager || (user?.role === "supervisor" && Boolean(user?.areaId))
   const productionAreas = areas.filter((area) => area.isProductionArea)
   const localRecipesExist = readArray("recetas").length > 0
+  const ensureRecipeCatalogs = useCallback(async () => {
+    const [inventoryResult, posProductsResult, conversionsResult] = await Promise.all([
+      inventory.length ? Promise.resolve({ data: inventory, error: null }) : getActiveInventoryItems(),
+      posProducts.length ? Promise.resolve({ data: posProducts, error: null }) : getPOSProducts(),
+      itemConversions.length ? Promise.resolve({ data: itemConversions, error: null }) : getInventoryItemUnitConversions()
+    ])
+    if (!inventory.length) setInventory(inventoryResult.data || [])
+    if (!posProducts.length) setPosProducts(posProductsResult.data || [])
+    if (!itemConversions.length) setItemConversions(conversionsResult.error ? [] : conversionsResult.data || [])
+    return {
+      inventory: inventoryResult.data || inventory,
+      posProducts: posProductsResult.data || posProducts,
+      error: inventoryResult.error || posProductsResult.error
+    }
+  }, [inventory, itemConversions.length, posProducts])
+
   const refresh = useCallback(async () => {
     setLoading(true)
-    const [recipesResult, areasResult, inventoryResult, posProductsResult, conversionsResult] = await Promise.all([
-      getRecipes(),
-      getActiveAreas(),
-      getActiveInventoryItems(),
-      getPOSProducts(),
-      getInventoryItemUnitConversions()
+    const [recipesResult, areasResult] = await Promise.all([
+      getRecipeSummaries(),
+      getActiveAreas()
     ])
-    const loadError = recipesResult.error || areasResult.error || inventoryResult.error || posProductsResult.error
+    const loadError = recipesResult.error || areasResult.error
     if (loadError) setError(`No se pudieron cargar recetas: ${loadError.message}`)
     else {
       setRecipes(recipesResult.data)
       setAreas(areasResult.data)
-      setInventory(inventoryResult.data)
-      setPosProducts(posProductsResult.data)
-      setItemConversions(conversionsResult.error ? [] : conversionsResult.data)
       setError("")
     }
     setLoading(false)
@@ -120,7 +132,8 @@ function RecipesSupabase() {
   }), [areas, query, recipes, typeFilter])
   const pagedRecipes = pageItems(filtered, page)
 
-  function openNew() {
+  async function openNew() {
+    await ensureRecipeCatalogs()
     setForm({
       ...EMPTY_RECIPE,
       productionAreaId: user?.areaId || productionAreas[0]?.id || "",
@@ -129,25 +142,29 @@ function RecipesSupabase() {
     })
   }
 
-  function openEdit(recipe) {
-    const product = posProducts.find((entry) => String(entry.recipeId) === String(recipe.id))
+  async function openEdit(recipe) {
+    const catalogs = await ensureRecipeCatalogs()
+    const fullResult = recipe.ingredients?.length ? { data: recipe, error: null } : await getRecipeById(recipe.id)
+    const full = fullResult.data || recipe
+    if (fullResult.error) setError(fullResult.error.message || "No se pudo abrir la receta.")
+    const product = (catalogs.posProducts || posProducts).find((entry) => String(entry.recipeId) === String(full.id))
     setForm({
-      id: recipe.id,
-      name: recipe.name,
-      recipeType: recipe.recipe_type,
-      posCategoryId: recipe.pos_category_id || "",
-      productionAreaId: recipe.production_area_id || "",
-      yieldQuantity: String(recipe.yield_quantity || 1),
-      yieldUnit: recipe.yield_unit || "",
-      imageUrl: recipe.image_url || "",
-      preparationSteps: normalizePreparationSteps(recipe.preparationSteps || recipe.preparation_steps || []),
-      notes: recipe.notes || "",
-      active: recipe.active,
-      outputInventoryItemId: recipe.output_inventory_item_id || "",
+      id: full.id,
+      name: full.name,
+      recipeType: full.recipe_type,
+      posCategoryId: full.pos_category_id || "",
+      productionAreaId: full.production_area_id || "",
+      yieldQuantity: String(full.yield_quantity || 1),
+      yieldUnit: full.yield_unit || "",
+      imageUrl: full.image_url || "",
+      preparationSteps: normalizePreparationSteps(full.preparationSteps || full.preparation_steps || []),
+      notes: full.notes || "",
+      active: full.active,
+      outputInventoryItemId: full.output_inventory_item_id || "",
       posProductId: product?.id || "",
       availableInPOS: Boolean(product),
       salePrice: String(product?.price || ""),
-      ingredients: recipe.ingredients.map((ingredient) => ({
+      ingredients: (full.ingredients || []).map((ingredient) => ({
         inventoryItemId: ingredient.inventory_item_id,
         recipeQuantity: String(ingredient.recipe_quantity ?? ingredient.quantity),
         recipeUnit: ingredient.recipe_unit || ingredient.unit,
@@ -239,10 +256,12 @@ function RecipesSupabase() {
     }
     try {
       const workbook = await withTimeout(readExcelRows(file), 45000, "El archivo tardo demasiado en leerse. Revisa que no este danado o divide el archivo en lotes.")
+      const catalogs = await ensureRecipeCatalogs()
+      const fullRecipes = await getRecipes()
       const draft = await buildRecipeImportDraft({
         workbook,
-        inventory,
-        recipes,
+        inventory: catalogs.inventory || inventory,
+        recipes: fullRecipes.data || recipes,
         productionAreaId: user?.areaId || productionAreas[0]?.id || "",
         onProgress: setImportProgress,
         defaultYieldUnit: "porción"
@@ -386,20 +405,23 @@ function RecipesSupabase() {
       <div className="recipes-grid">
         {loading && <p className="recipes-empty">Cargando recetas...</p>}
         {!loading && pagedRecipes.map((recipe) => {
-          const posProduct = posProducts.find((product) => String(product.recipeId) === String(recipe.id))
           return (
           <article className="recipe-card" key={recipe.id}>
             {recipe.image_url ? <img src={recipe.image_url} alt="" /> : <span className="recipe-placeholder">{initials(recipe.name)}</span>}
             <div className="recipe-card-body">
               <div className="recipe-title"><h2>{recipe.name}</h2><span className={`recipe-kind ${recipe.recipe_type}`}>{recipe.recipe_type === "final_product" ? "Producto final" : "Subreceta"}</span></div>
-              <p>{areaName(areas, recipe.production_area_id)} · {recipe.ingredients.length} ingredientes</p>
+              <p>{areaName(areas, recipe.production_area_id)} · {recipe.ingredientCount ?? recipe.ingredients.length} ingredientes</p>
               <div className="recipe-metrics">
                 <span>Costo total<strong>Q{recipe.estimatedCost.toFixed(2)}</strong></span>
                 <span>Por porción<strong>Q{recipe.costPerPortion.toFixed(2)}</strong></span>
               </div>
-              {recipe.recipe_type === "final_product" && <small className={posProduct?.productionReady ? "linked" : ""}>{posProduct ? (posProduct.productionReady ? "Producto POS listo" : "Producto POS incompleto") : "Sin producto POS conectado"}</small>}
+              {recipe.recipe_type === "final_product" && <small className={recipe.linkedToPos ? "linked" : ""}>{recipe.linkedToPos ? "Producto POS conectado" : "Sin producto POS conectado"}</small>}
               <div className="recipe-buttons">
-                <button type="button" onClick={() => setDetail(recipe)}>Ver detalle</button>
+                <button type="button" onClick={async () => {
+                  const result = await getRecipeById(recipe.id)
+                  if (result.error) setError(result.error.message || "No se pudo abrir la receta.")
+                  setDetail(result.data || recipe)
+                }}>Ver detalle</button>
                 {(manager || user?.areaId === recipe.production_area_id) && <button type="button" onClick={() => openEdit(recipe)}>Editar</button>}
                 {manager && <button type="button" className="danger" onClick={() => disableRecipe(recipe)}>Desactivar</button>}
               </div>

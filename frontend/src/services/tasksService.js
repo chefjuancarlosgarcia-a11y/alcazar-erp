@@ -1,8 +1,12 @@
 import { supabase } from "../lib/supabase"
+import { CACHE_KEYS, CACHE_TTL } from "./cacheConfig"
+import { cachedQuery } from "./queryCache"
 
 export async function getTaskAssignableProfiles() {
-  const result = await supabase.rpc("get_task_assignable_profiles")
-  return { data: result.data || [], error: result.error }
+  return cachedQuery(CACHE_KEYS.TASK_ASSIGNABLE_PROFILES, async () => {
+    const result = await supabase.rpc("get_task_assignable_profiles")
+    return { data: result.data || [], error: result.error }
+  }, CACHE_TTL.REPORT_CATALOG)
 }
 
 export async function getProfilesTaskUnavailability(profileIds = [], date) {

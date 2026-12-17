@@ -129,7 +129,7 @@ export default function MyWork({ onMessage }) {
     ready: requestCompleted && !loading
   })
 
-  const { profiles: assignableProfiles } = useAssignableProfiles()
+  const { profiles: assignableProfiles } = useAssignableProfiles({ enabled: requestCompleted })
 
   const canAssign = canAssignOperationalTasks(normalizeRole(user?.role))
 

@@ -17,6 +17,44 @@ const recipeSelect = `
   pos_recipe_links(*)
 `
 
+const recipeSummarySelect = `
+  id,
+  name,
+  recipe_type,
+  pos_category_id,
+  production_area_id,
+  output_inventory_item_id,
+  yield_quantity,
+  yield_unit,
+  image_url,
+  notes,
+  active,
+  estimated_cost,
+  recipe_ingredients(count),
+  pos_recipe_links(pos_product_id)
+`
+
+function ingredientCount(recipe) {
+  const embed = recipe?.recipe_ingredients
+  if (Array.isArray(embed) && embed[0] && Object.prototype.hasOwnProperty.call(embed[0], "count") && !embed[0].id) {
+    return Number(embed[0].count || 0)
+  }
+  return Array.isArray(recipe?.ingredients) ? recipe.ingredients.length : Array.isArray(embed) ? embed.length : 0
+}
+
+function normalizeRecipeSummary(recipe) {
+  if (!recipe) return recipe
+  return {
+    ...recipe,
+    ingredients: [],
+    ingredientCount: ingredientCount(recipe),
+    linkedToPos: Array.isArray(recipe.pos_recipe_links) && recipe.pos_recipe_links.length > 0,
+    preparationSteps: Array.isArray(recipe.preparation_steps) ? recipe.preparation_steps : [],
+    estimatedCost: Number(recipe.estimated_cost || 0),
+    costPerPortion: Number(recipe.estimated_cost || 0) / Number(recipe.yield_quantity || 1)
+  }
+}
+
 function normalizeRecipe(recipe) {
   const ingredients = (recipe?.recipe_ingredients || []).map((ingredient) => ({
     ...ingredient,
@@ -112,6 +150,14 @@ async function queryRecipes(activeOnly = false) {
   if (activeOnly) query = query.eq("active", true)
   const { data, error } = await query.order("name", { ascending: true })
   return { data: (data || []).map(normalizeRecipe), error }
+}
+
+export async function getRecipeSummaries() {
+  const { data, error } = await supabase
+    .from("standard_recipes")
+    .select(recipeSummarySelect)
+    .order("name", { ascending: true })
+  return { data: (data || []).map(normalizeRecipeSummary), error }
 }
 
 export function getRecipes() {

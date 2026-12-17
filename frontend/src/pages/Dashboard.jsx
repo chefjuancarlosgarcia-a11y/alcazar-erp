@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { useNavigate } from "react-router-dom"
+import { useErpPerfModule } from "../hooks/useErpPerfModule"
 import BrandLogo from "../components/branding/BrandLogo"
 import GoalEnergyWidget from "../components/GoalEnergyWidget"
 import SupabaseConnectionTest from "../components/SupabaseConnectionTest"
@@ -41,6 +42,14 @@ function formatDelta(value) {
 function ExecutiveCommandCenter({ recentTasks = [] }) {
   const navigate = useNavigate()
   const cc = useCommandCenter(recentTasks)
+  const [widgetsReady, setWidgetsReady] = useState(false)
+  useErpPerfModule("dashboard-comando", { ready: !cc.loading && Boolean(cc.kpis) })
+
+  useEffect(() => {
+    if (cc.loading) return undefined
+    const frame = window.requestAnimationFrame(() => setWidgetsReady(true))
+    return () => window.cancelAnimationFrame(frame)
+  }, [cc.loading])
 
   const prev = cc.executiveReport?.previous || {}
   const curr = cc.executiveReport?.current || {}
@@ -188,22 +197,26 @@ function ExecutiveCommandCenter({ recentTasks = [] }) {
         <div className="cc-section__head">
           <h2>Desempeño comercial</h2>
         </div>
-        <div className="cc-widgets-row">
-          <div className="cc-widget-shell">
-            <div className="cc-widget-shell__head">
-              <h3>Meta de ventas</h3>
-              <p>Progreso del mes vs objetivo comercial.</p>
+        {widgetsReady ? (
+          <div className="cc-widgets-row">
+            <div className="cc-widget-shell">
+              <div className="cc-widget-shell__head">
+                <h3>Meta de ventas</h3>
+                <p>Progreso del mes vs objetivo comercial.</p>
+              </div>
+              <GoalEnergyWidget />
             </div>
-            <GoalEnergyWidget />
-          </div>
-          <div className="cc-widget-shell">
-            <div className="cc-widget-shell__head">
-              <h3>Top meseros</h3>
-              <p>Ranking por ventas del mes en curso.</p>
+            <div className="cc-widget-shell">
+              <div className="cc-widget-shell__head">
+                <h3>Top meseros</h3>
+                <p>Ranking por ventas del mes en curso.</p>
+              </div>
+              <WaiterRankingWidget executive />
             </div>
-            <WaiterRankingWidget executive />
           </div>
-        </div>
+        ) : (
+          <p className="erp-muted">Cargando desempeño comercial...</p>
+        )}
       </section>
     </div>
   )

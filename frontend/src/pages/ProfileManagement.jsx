@@ -1,10 +1,10 @@
 import { Link } from "react-router-dom"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import PaginationControls from "../components/PaginationControls"
 import { supabase } from "../lib/supabase"
 import { useAuth } from "../context/AuthContext"
 import { createOperationalArea, getActiveAreas } from "../services/areasService"
 import {
-  getAttendanceTerminalProfiles,
   setAttendanceDevice,
   setAttendancePin,
   validateAttendancePinAvailable
@@ -44,6 +44,9 @@ import {
   validateDeactivateReason
 } from "../utils/profileLifecycleFlow.js"
 import "./ProfileManagement.css"
+
+const PROFILE_PAGE_SIZE = 24
+const PROFILE_LIST_SELECT = "id, full_name, username, email, role, area_id, area_name, employee_id, avatar_url, phone, status, supervisor_profile_id, hourly_rate, authorized_attendance_device"
 
 const ROLE_CATALOG_DENIED_MESSAGE = "Solo Administración puede crear roles personalizados."
 const AREA_CATALOG_DENIED_MESSAGE = "Solo Administración puede crear áreas operativas."
@@ -119,6 +122,11 @@ const WEEKDAY_OPTIONS = [
 function ProfileManagement({ requestedProfileId = "", editRequested = false }) {
   const { user, refreshProfile } = useAuth()
   const [profiles, setProfiles] = useState([])
+  const [profilePage, setProfilePage] = useState(1)
+  const [profileTotal, setProfileTotal] = useState(0)
+  const [supervisors, setSupervisors] = useState([])
+  const [debouncedQuery, setDebouncedQuery] = useState("")
+  const profileFiltersRef = useRef("")
   const [areaOptions, setAreaOptions] = useState([])
   const [loading, setLoading] = useState(true)
   const [message, setMessage] = useState("")
@@ -198,47 +206,96 @@ function ProfileManagement({ requestedProfileId = "", editRequested = false }) {
 
   const supervisorOptions = useMemo(() => {
     const managerRoles = new Set(["admin", "gerente_general", "gerente", "supervisor"])
-    return profiles
+    return supervisors
       .filter((profile) => profile.status === "active" && managerRoles.has(profile.role))
       .filter((profile) => !editingProfile || profile.id !== editingProfile.id)
       .sort((left, right) => String(left.full_name || left.username).localeCompare(String(right.full_name || right.username), "es"))
-  }, [profiles, editingProfile])
+  }, [supervisors, editingProfile])
 
   const getSupervisorName = (supervisorId) => {
     if (!supervisorId) return "Sin supervisor"
-    const supervisor = profiles.find((profile) => profile.id === supervisorId)
+    const supervisor = supervisors.find((profile) => profile.id === supervisorId) || profiles.find((profile) => profile.id === supervisorId)
     return supervisor?.full_name || supervisor?.username || "Supervisor"
   }
 
   useEffect(() => {
-    loadProfiles({ silent: true })
+    const handle = window.setTimeout(() => setDebouncedQuery(query.trim()), 300)
+    return () => window.clearTimeout(handle)
+  }, [query])
+
+  useEffect(() => {
     loadAreas()
     loadRoles()
     loadShiftTypes()
+    loadSupervisors()
   }, [])
 
   useEffect(() => {
-    if (!profiles.length || !requestedProfileId || editingProfile) return
+    const key = `${debouncedQuery}|${roleFilter}|${statusFilter}|${areaFilter}|${sortBy}`
+    const filtersChanged = profileFiltersRef.current && profileFiltersRef.current !== key
+    profileFiltersRef.current = key
+    if (filtersChanged && profilePage !== 1) {
+      setProfilePage(1)
+      return
+    }
+    loadProfiles({ silent: true, page: filtersChanged ? 1 : profilePage })
+  }, [profilePage, debouncedQuery, roleFilter, statusFilter, areaFilter, sortBy])
+
+  useEffect(() => {
+    if (!requestedProfileId || editingProfile || !editRequested) return
     const selected = profiles.find((profile) => String(profile.id) === String(requestedProfileId))
-    if (selected && editRequested) openEdit(selected)
-  }, [editRequested, editingProfile, profiles, requestedProfileId])
+    openEdit(selected || { id: requestedProfileId })
+  }, [editRequested, requestedProfileId])
+
+  async function loadSupervisors() {
+    const { data } = await supabase
+      .from("profiles")
+      .select("id, full_name, username, role, status")
+      .eq("status", "active")
+      .in("role", ["admin", "gerente_general", "gerente", "supervisor"])
+    setSupervisors(data || [])
+  }
 
   async function loadProfiles(options = {}) {
     setLoading(true)
     setError("")
-    const { data, error: queryError } = await supabase
+    const page = options.page || profilePage || 1
+    const from = (page - 1) * PROFILE_PAGE_SIZE
+    const safeQuery = String(debouncedQuery || "").replace(/[%_,.()]/g, " ").trim()
+    let request = supabase
       .from("profiles")
-      .select("*")
-      .order("full_name", { ascending: true, nullsFirst: false })
+      .select(PROFILE_LIST_SELECT, { count: "exact" })
+    if (safeQuery) {
+      const pattern = `"%${safeQuery}%"`
+      request = request.or(`full_name.ilike.${pattern},username.ilike.${pattern},email.ilike.${pattern}`)
+    }
+    if (roleFilter) request = request.eq("role", roleFilter)
+    if (statusFilter) request = request.eq("status", statusFilter)
+    if (areaFilter) request = request.eq("area_name", areaFilter)
+    request = sortBy === "role"
+      ? request.order("role", { ascending: true }).order("full_name", { ascending: true, nullsFirst: false })
+      : request.order("full_name", { ascending: true, nullsFirst: false })
+    const { data, error: queryError, count } = await request.range(from, from + PROFILE_PAGE_SIZE - 1)
     if (queryError) {
       setError("No se pudo cargar la lista de usuarios. Verifica las politicas RLS aplicadas.")
       setProfiles([])
-    } else {
-      setProfiles(data || [])
-      if (!options.silent) setMessage("Lista de usuarios actualizada.")
+      setProfileTotal(0)
+      setLoading(false)
+      return
     }
-    const { data: terminalProfiles } = await getAttendanceTerminalProfiles()
-    setPinConfigured(Object.fromEntries((terminalProfiles || []).map((profile) => [profile.id, profile.pin_configured])))
+    const rows = data || []
+    setProfiles(rows)
+    setProfileTotal(typeof count === "number" ? count : rows.length)
+    if (!options.silent) setMessage("Lista de usuarios actualizada.")
+    const ids = rows.map((profile) => profile.id)
+    if (ids.length) {
+      const { data: pinRows, error: pinError } = await supabase.rpc("list_profile_pin_flags", { p_ids: ids })
+      if (!pinError) {
+        setPinConfigured(Object.fromEntries((pinRows || []).map((profile) => [profile.id, profile.pin_configured])))
+      }
+    } else {
+      setPinConfigured({})
+    }
     setLoading(false)
   }
 
@@ -407,15 +464,19 @@ function ProfileManagement({ requestedProfileId = "", editRequested = false }) {
     setNewAreaError("")
   }
 
-  function openEdit(profile) {
-    const profileUsername = String(profile.username || "").trim()
+  async function openEdit(profile) {
+    const { data } = profile?.id
+      ? await supabase.from("profiles").select("*").eq("id", profile.id).maybeSingle()
+      : { data: null }
+    const full = data || profile
+    const profileUsername = String(full.username || "").trim()
     const copiedCurrentUsername = profileUsername &&
-      String(profile.id) !== String(user?.id) &&
+      String(full.id) !== String(user?.id) &&
       profileUsername === user?.username &&
-      profile.email &&
+      full.email &&
       user?.email &&
-      profile.email !== user.email
-    setEditingProfile(profile)
+      full.email !== user.email
+    setEditingProfile(full)
     setShowAttendancePin(false)
     setPinActionMessage("")
     setPinGeneratedAutomatically(false)
@@ -423,18 +484,18 @@ function ProfileManagement({ requestedProfileId = "", editRequested = false }) {
     setModalMessage("")
     setForm({
       ...EMPTY_FORM,
-      ...profile,
-      username: copiedCurrentUsername ? suggestUsername(profile) : profileUsername || suggestUsername(profile),
-      email: profile.email || "",
-      phone: profile.phone || "",
-      area_id: profile.area_id || "",
-      area_name: profile.area_name || "",
-      employee_id: profile.employee_id || "",
-      avatar_url: profile.avatar_url || "",
-      hourly_rate: profile.hourly_rate ?? "",
+      ...full,
+      username: copiedCurrentUsername ? suggestUsername(full) : profileUsername || suggestUsername(full),
+      email: full.email || "",
+      phone: full.phone || "",
+      area_id: full.area_id || "",
+      area_name: full.area_name || "",
+      employee_id: full.employee_id || "",
+      avatar_url: full.avatar_url || "",
+      hourly_rate: full.hourly_rate ?? "",
       attendance_pin: "",
-      authorized_attendance_device: profile.authorized_attendance_device || "",
-      supervisor_profile_id: profile.supervisor_profile_id || ""
+      authorized_attendance_device: full.authorized_attendance_device || "",
+      supervisor_profile_id: full.supervisor_profile_id || ""
     })
     setError("")
     setMessage("")
@@ -958,21 +1019,7 @@ function ProfileManagement({ requestedProfileId = "", editRequested = false }) {
     return [...new Set([...knownAreas, ...profiles.map((profile) => profile.area_name).filter(Boolean)])].sort()
   }, [areaOptions, profiles])
 
-  const visibleProfiles = useMemo(() => {
-    const filtered = profiles.filter((profile) => {
-      const text = `${profile.full_name || ""} ${profile.username || ""} ${profile.email || ""}`.toLowerCase()
-      return (!query || text.includes(query.toLowerCase())) &&
-        (!roleFilter || profile.role === roleFilter) &&
-        (!statusFilter || profile.status === statusFilter) &&
-        (!areaFilter || profile.area_name === areaFilter)
-    })
-    return [...filtered].sort((a, b) => {
-      if (sortBy === "role") {
-        return `${ROLE_NAMES[a.role] || a.role}${a.full_name || ""}`.localeCompare(`${ROLE_NAMES[b.role] || b.role}${b.full_name || ""}`)
-      }
-      return (a.full_name || a.username || "").localeCompare(b.full_name || b.username || "")
-    })
-  }, [areaFilter, profiles, query, roleFilter, sortBy, statusFilter])
+  const visibleProfiles = profiles
 
   if (!canManage) {
     return <section className="profiles-page"><article className="profiles-empty"><h1>Gestion de usuarios</h1><p>No tienes permiso para administrar usuarios.</p></article></section>
@@ -1077,6 +1124,14 @@ function ProfileManagement({ requestedProfileId = "", editRequested = false }) {
           })}
           {!visibleProfiles.length && <article className="profiles-empty">No existen usuarios para estos filtros.</article>}
         </div>
+      )}
+      {!loading && (
+        <PaginationControls
+          page={profilePage}
+          total={profileTotal}
+          pageSize={PROFILE_PAGE_SIZE}
+          onChange={setProfilePage}
+        />
       )}
 
       {editingProfile && (
@@ -1199,7 +1254,7 @@ function ProfileManagement({ requestedProfileId = "", editRequested = false }) {
                 <div className="profiles-special-schedules">
                   {customSchedules.map((schedule) => (
                     <article className="profiles-special-row" key={schedule.id}>
-                      <span className="profiles-special-dot" style={{ background: schedule.shift_types?.color || "#14b8a6" }} />
+                      <span className="profiles-special-dot" style={{ background: schedule.shift_types?.color || "var(--erp-primary)" }} />
                       <div>
                         <strong>{schedule.shift_types?.name || "Turno especial"}</strong>
                         <small>{specialScheduleLabel(schedule)} · {schedule.status === "active" ? "Activo" : "Inactivo"}</small>

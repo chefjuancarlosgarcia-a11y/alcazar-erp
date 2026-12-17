@@ -28,11 +28,18 @@ import {
   getChecklistIncidents,
   getChecklistManagementAlerts,
   getChecklistProfiles,
-  getChecklistRuns,
-  loadModuleChecklistRuns,
+  CHECKLIST_BUCKET_PAGE_SIZE,
+  enterChecklistHoy,
+  listOperationalDaySummaries,
+  getChecklistRunWithItems,
+  loadChecklistBucket,
+  searchChecklistHistory,
+  roleNeedsChecklistProfileDirectory,
+  mergeOperationalDayRuns,
+  upsertChecklistRun,
+  checklistRunHasItems,
   getChecklistTemplateSuggestions,
   getChecklistTemplates,
-  generateDueChecklistRuns,
   ensureDueChecklistRunsFromTemplates,
   auditLoadedChecklistModule,
   getChecklistCoverageForRuns,
@@ -1676,6 +1683,11 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
   const [profiles, setProfiles] = useState([])
   const [loading, setLoading] = useState(false)
   const [ensuringToday, setEnsuringToday] = useState(false)
+  const [overduePage, setOverduePage] = useState(0)
+  const [overdueTotal, setOverdueTotal] = useState(0)
+  const [completedPage, setCompletedPage] = useState(0)
+  const [completedTotal, setCompletedTotal] = useState(0)
+  const libraryLoadedRef = useRef(false)
   const [checklistAudit, setChecklistAudit] = useState(null)
   const [checklistPipelineAudit, setChecklistPipelineAudit] = useState(null)
   const [assignmentConflict, setAssignmentConflict] = useState(null)
@@ -1820,16 +1832,25 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
     }, { replace: true })
   }, [detailReturnSection, setChecklistSearchParams, user?.id])
 
-  const selectRun = useCallback((runId, originSection) => {
+  const selectRun = useCallback(async (runId, originSection) => {
     if (!runId) {
       closeRunDetail()
       return
     }
     runDetailDismissedRef.current = false
     setDetailReturnSection(originSection || sectionRef.current)
+    let run = runs.find((item) => item.id === runId)
+    if (!checklistRunHasItems(run)) {
+      const detail = await getChecklistRunWithItems(runId)
+      if (detail.error) {
+        setMessage(detail.error.message || "No se pudieron cargar las preguntas.")
+        return
+      }
+      run = detail.data
+      setRuns((current) => upsertChecklistRun(current, detail.data))
+    }
     setSelectedRunId(runId)
     if (!user?.id) return
-    const run = runs.find((item) => item.id === runId)
     persistActiveChecklistSession(user.id, runId, {
       templateTitle: run?.checklist_templates?.title || "",
       area: run?.area || ""
@@ -1878,69 +1899,46 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
     const showLoading = !silent && runs.length === 0
     if (showLoading) setLoading(true)
     try {
-      const libraryRequests = canViewChecklistLibrary
-        ? [
-          getChecklistTemplates(),
-          getChecklistIncidents(),
-          getChecklistChangeRequests(),
-          getChecklistTemplateSuggestions()
-        ]
-        : []
-      const coreRequests = [loadModuleChecklistRuns(), getChecklistProfiles({ includeInactive: true })]
-      const processRequests = canViewOperationalProcessGroups
-        ? [getOperationalProcessRunsForDate(operationalToday)]
-        : []
-      const alertRequests = canManageManagementAlerts ? [getChecklistManagementAlerts()] : []
-      const requests = [...libraryRequests, ...coreRequests, ...processRequests, ...alertRequests]
-      const results = await Promise.all(requests)
-      let resultIndex = 0
-      const templateResult = libraryRequests.length ? results[resultIndex++] : { data: [], error: null }
-      const incidentResult = libraryRequests.length ? results[resultIndex++] : { data: [], error: null }
-      const requestResult = libraryRequests.length ? results[resultIndex++] : { data: [], error: null }
-      const suggestionResult = libraryRequests.length ? results[resultIndex++] : { data: [], error: null }
-      let runResult = results[resultIndex++]
-      const profileResult = results[resultIndex++]
-      let processResult = processRequests.length ? results[resultIndex++] : { data: [], error: null }
-      const alertResult = alertRequests.length ? results[resultIndex++] : null
-      const profileRows = profileResult.data || []
-
-      if (canViewChecklistLibrary) {
-        try {
-          const genResult = await generateDueChecklistRuns(operationalToday)
-          const hasTodayWorkRuns = (runsList = []) => (runsList || []).some((run) => isChecklistRunTodayWork(run))
-
-          if (genResult.error) {
-            generationWarning = genResult.error.message || "No se pudieron generar checklists recurrentes."
+      const entry = await enterChecklistHoy()
+      let runResult = { data: entry.data || [], error: entry.error, diagnostics: entry.diagnostics }
+      if (entry.truncated) {
+        generationWarning = "Se muestran las primeras 60 corridas de hoy. Abre una corrida para ver su detalle."
+      }
+      if (entry.generationError) {
+        generationWarning = entry.generationError.message || "No se pudieron generar checklists recurrentes."
+      }
+      if (entry.generationError && canViewChecklistLibrary) {
+        const templateResult = await getChecklistTemplates()
+        if (templateResult.error) {
+          generationWarning = templateResult.error.message || generationWarning
+        } else {
+          setTemplates(templateResult.data || [])
+          const fallback = await ensureDueChecklistRunsFromTemplates(
+            templateResult.data || [],
+            operationalToday,
+            runResult.data || []
+          )
+          if (fallback.created > 0 || fallback.ensured > 0) {
+            generationWarning = ""
+            const reload = await listOperationalDaySummaries(operationalToday)
+            if (!reload.error) runResult = { ...runResult, data: reload.data, error: null }
+          } else if (fallback.error) {
+            generationWarning = fallback.error.message || generationWarning
+          } else if (fallback.attempted === 0 && fallback.skipped > 0) {
+            generationWarning = `Ninguna plantilla activa corresponde al dia operativo ${operationalToday} (${fallback.skipped} omitida(s)). Si son diarias, aplica la migracion 112 en Supabase.`
+          } else if (fallback.attempted > 0) {
+            generationWarning = `No se pudieron crear checklists para hoy (${fallback.attempted} intento(s)). Revisa permisos o migracion 112.`
           }
-
-          if (!hasTodayWorkRuns(runResult.data)) {
-            const fallback = await ensureDueChecklistRunsFromTemplates(
-              templateResult.data || [],
-              operationalToday,
-              runResult.data || []
-            )
-            if (fallback.created > 0 || fallback.ensured > 0) {
-              generationWarning = ""
-              const reload = await loadModuleChecklistRuns()
-              if (!reload.error) runResult = reload
-            } else if (fallback.error) {
-              generationWarning = fallback.error.message || generationWarning
-            } else if (fallback.attempted === 0 && fallback.skipped > 0) {
-              generationWarning = `Ninguna plantilla activa corresponde al dia operativo ${operationalToday} (${fallback.skipped} omitida(s)). Si son diarias, aplica la migracion 112 en Supabase.`
-            } else if (fallback.attempted > 0) {
-              generationWarning = `No se pudieron crear checklists para hoy (${fallback.attempted} intento(s)). Revisa permisos o migracion 112.`
-            }
-          } else if (Number(genResult.data || 0) > 0) {
-            const reload = await loadModuleChecklistRuns()
-            if (!reload.error) runResult = reload
-          }
-        } catch (generationError) {
-          console.error("Checklist generation error:", generationError)
-          generationWarning = generationError?.message || "No se pudieron generar checklists recurrentes."
         }
       }
 
+      const profileResult = roleNeedsChecklistProfileDirectory(userRole)
+        ? await getChecklistProfiles()
+        : { data: user ? [user] : [], error: null }
+      const profileRows = profileResult.data || []
+      let processResult = { data: [], error: null }
       if (canViewOperationalProcessGroups) {
+        processResult = await getOperationalProcessRunsForDate(operationalToday)
         try {
           const processGenResult = await generateDueOperationalProcessRuns(operationalToday)
           if (processGenResult.error) {
@@ -1948,10 +1946,10 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
           } else if (Number(processGenResult.data || 0) > 0) {
             const [processReload, runReload] = await Promise.all([
               getOperationalProcessRunsForDate(operationalToday),
-              loadModuleChecklistRuns()
+              listOperationalDaySummaries(operationalToday)
             ])
             if (!processReload.error) processResult = processReload
-            if (!runReload.error) runResult = runReload
+            if (!runReload.error) runResult = { ...runResult, data: runReload.data, error: null }
           }
         } catch (processGenerationError) {
           console.warn("Operational process generation error:", processGenerationError)
@@ -1970,16 +1968,15 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
         })
       }
 
-      if (templateResult.error || runResult.error || incidentResult.error || requestResult.error || suggestionResult.error || alertResult?.error || processResult?.error) {
+      if (runResult.error || profileResult.error || processResult?.error) {
         if (!silent) {
-          setMessage(templateResult.error?.message || runResult.error?.message || incidentResult.error?.message || requestResult.error?.message || suggestionResult.error?.message || alertResult?.error?.message || processResult?.error || "No se pudieron cargar checklists.")
+          setMessage(runResult.error?.message || profileResult.error?.message || processResult?.error?.message || processResult?.error || "No se pudieron cargar checklists.")
         }
-        return { runs: [], error: templateResult.error || runResult.error || incidentResult.error || requestResult.error || suggestionResult.error || alertResult?.error || processResult?.error }
+        return { runs: [], error: runResult.error || profileResult.error || processResult?.error }
       }
 
-      setTemplates(templateResult.data || [])
       const syncedRuns = await replayPendingChecklistDrafts(runResult.data || [])
-      setRuns(syncedRuns)
+      setRuns((current) => mergeOperationalDayRuns(current, syncedRuns, operationalToday))
       setProcessRunDetails(canViewOperationalProcessGroups ? (processResult?.data || []) : [])
       const loadedProcessDetails = canViewOperationalProcessGroups ? (processResult?.data || []) : []
       loadedProcessDetails.forEach((detail) => {
@@ -1990,28 +1987,26 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
       const childRunIds = collectProcessChildRunIds(loadedProcessDetails)
       const seeAll = canSeeAllChecklistModuleRuns(actor)
       const canSeeRun = (run) => canSeeChecklistRun(run, actor, profileRows, { seeAll, processChildRunIds: childRunIds })
-      const activeRunIds = syncedRuns
-        .filter((run) => run.status !== "cancelled" && canSeeRun(run))
-        .filter((run) => isChecklistRunTodayWork(run) || isChecklistRunOverdueBucket(run))
-        .map((run) => run.id)
-      getChecklistCoverageForRuns(activeRunIds).then((coverageResult) => {
-        if (!coverageResult.error) {
-          setCoverageByRunId(buildChecklistCoverageMap(coverageResult.data))
-        }
-      }).catch((error) => {
-        console.warn("getChecklistCoverageForRuns failed:", error)
-      })
-      setIncidents(incidentResult.data || [])
-      setChangeRequests(requestResult.data || [])
-      setSuggestions(suggestionResult.data || [])
-      if (alertResult) setManagementAlerts(alertResult.data || [])
+      if (canManageCoverage) {
+        const activeRunIds = syncedRuns
+          .filter((run) => run.status !== "cancelled" && canSeeRun(run))
+          .filter((run) => isChecklistRunTodayWork(run) || isChecklistRunOverdueBucket(run))
+          .map((run) => run.id)
+        getChecklistCoverageForRuns(activeRunIds).then((coverageResult) => {
+          if (!coverageResult.error) {
+            setCoverageByRunId(buildChecklistCoverageMap(coverageResult.data))
+          }
+        }).catch((error) => {
+          console.warn("getChecklistCoverageForRuns failed:", error)
+        })
+      }
       if (!profileResult.error) setProfiles(profileRows)
       const todayCount = syncedRuns.filter((run) => (
         run.status !== "cancelled" && canSeeRun(run) && isChecklistRunOperationalTodayWork(run, operationalToday)
       )).length
       const audit = auditLoadedChecklistModule({
         runs: syncedRuns.filter((run) => canSeeRun(run)),
-        templates: templateResult.data || []
+        templates
       })
       const pipelineAudit = buildChecklistDisplayPipelineAudit({
         rawRuns: syncedRuns,
@@ -2052,6 +2047,18 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
           processChildRunIds: supervisorVisibilityAudit.processChildRunIds
         })
       }
+      if (libraryLoadedRef.current && canViewChecklistLibrary) {
+        const [libraryTemplates, libraryIncidents, libraryRequests, librarySuggestions] = await Promise.all([
+          getChecklistTemplates(),
+          getChecklistIncidents(),
+          getChecklistChangeRequests(),
+          getChecklistTemplateSuggestions()
+        ])
+        if (!libraryTemplates.error) setTemplates(libraryTemplates.data || [])
+        if (!libraryIncidents.error) setIncidents(libraryIncidents.data || [])
+        if (!libraryRequests.error) setChangeRequests(libraryRequests.data || [])
+        if (!librarySuggestions.error) setSuggestions(librarySuggestions.data || [])
+      }
       if (!silent && generationWarning && todayCount === 0) {
         setMessage(`${generationWarning} Aplica la migracion 112 en Supabase si aun no lo hiciste, luego recarga con Ctrl+Shift+R.`)
       } else if (!silent && todayCount === 0 && audit.userMessage && !generationWarning) {
@@ -2063,7 +2070,7 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
       refreshInFlightRef.current = false
       if (showLoading) setLoading(false)
     }
-  }, [canManageCoverage, canManageManagementAlerts, canViewChecklistLibrary, canViewOperationalProcessGroups, replayPendingChecklistDrafts, runs.length, user])
+  }, [canManageCoverage, canManageManagementAlerts, canViewChecklistLibrary, canViewOperationalProcessGroups, replayPendingChecklistDrafts, runs.length, templates, user, userRole])
 
   const ensureProcessDetailsForDates = useCallback(async (dates = []) => {
     if (!canViewOperationalProcessGroups) return
@@ -2080,24 +2087,18 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
     setEnsuringToday(true)
     setMessage("")
     try {
-      const operationalToday = getChecklistOperationalDate()
-      const templateResult = canViewChecklistLibrary ? await getChecklistTemplates() : { data: templates, error: null }
+      const refreshResult = await refresh({ silent: true })
+      if (refreshResult?.error) {
+        setMessage(refreshResult.error.message || "No se pudieron cargar checklists.")
+        return
+      }
+      if (!canViewChecklistLibrary) return
+      const templateResult = await getChecklistTemplates()
       if (templateResult.error) {
         setMessage(templateResult.error.message || "No se pudieron cargar plantillas.")
         return
       }
-      const runResult = await loadModuleChecklistRuns()
-      if (runResult.error) {
-        setMessage(runResult.error.message || "No se pudieron cargar checklists.")
-        return
-      }
-      await generateDueChecklistRuns(operationalToday)
-      const fallback = await ensureDueChecklistRunsFromTemplates(
-        templateResult.data || [],
-        operationalToday,
-        runResult.data || []
-      )
-      const refreshResult = await refresh({ silent: true })
+      setTemplates(templateResult.data || [])
       const actor = user || stableUserRef.current
       const seeAll = canSeeAllChecklistModuleRuns(actor)
       const childRunIds = collectProcessChildRunIds(refreshResult?.processRunDetails || processRunDetails)
@@ -2105,15 +2106,14 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
         runs: (refreshResult?.runs || []).filter((run) => (
           canSeeChecklistRun(run, actor, profiles, { seeAll, processChildRunIds: childRunIds })
         )),
-        templates: templateResult.data || [],
-        fallback
+        templates: templateResult.data || []
       })
-      setChecklistAudit(canViewChecklistLibrary ? audit : null)
+      setChecklistAudit(audit)
       setMessage(audit.userMessage)
     } finally {
       setEnsuringToday(false)
     }
-  }, [canViewChecklistLibrary, profiles, refresh, templates, user])
+  }, [canViewChecklistLibrary, processRunDetails, profiles, refresh, user])
 
   const refreshRef = useRef(refresh)
   refreshRef.current = refresh
@@ -2145,6 +2145,17 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
     }
     setSelectedRunId(activeSession.runId)
   }, [initialRunId, user?.id, runs, selectedRunId])
+
+  const deepLinkFetchRef = useRef(false)
+  useEffect(() => {
+    if (!initialRunId || ["incidents", "alerts"].includes(initialChecklistView)) return undefined
+    if (deepLinkFetchRef.current || runs.some((item) => item.id === initialRunId)) return undefined
+    deepLinkFetchRef.current = true
+    getChecklistRunWithItems(initialRunId).then((result) => {
+      if (result?.data) setRuns((current) => upsertChecklistRun(current, result.data))
+    })
+    return undefined
+  }, [initialRunId, initialChecklistView, runs])
 
   useEffect(() => {
     if (deepLinkRunHandledRef.current || runDetailDismissedRef.current) return
@@ -2192,13 +2203,68 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
     return () => window.removeEventListener("auth:session-interrupted", handleSessionInterrupted)
   }, [logChecklistAudit])
 
+  const reloadTodayQuiet = useCallback(async () => {
+    const operationalToday = getChecklistOperationalDate()
+    const result = await listOperationalDaySummaries(operationalToday)
+    if (result.error) return
+    setRuns((current) => mergeOperationalDayRuns(current, result.data, operationalToday))
+  }, [])
+
   const scheduleRealtimeRefresh = useCallback(() => {
     if (suppressRealtimeRefreshRef.current) return
     window.clearTimeout(realtimeRefreshTimerRef.current)
     realtimeRefreshTimerRef.current = window.setTimeout(() => {
-      refreshRef.current({ silent: true })
+      reloadTodayQuiet()
     }, 1200)
-  }, [])
+  }, [reloadTodayQuiet])
+
+  useEffect(() => {
+    if (section !== "overdue") return undefined
+    let cancelled = false
+    loadChecklistBucket("overdue", { page: overduePage }).then((result) => {
+      if (cancelled || result.error) return
+      setOverdueTotal(result.total || 0)
+      setRuns((current) => (result.data || []).reduce((list, run) => upsertChecklistRun(list, run), current))
+    })
+    return () => { cancelled = true }
+  }, [section, overduePage])
+
+  useEffect(() => {
+    if (section !== "completed") return undefined
+    let cancelled = false
+    loadChecklistBucket("completed", { page: completedPage }).then((result) => {
+      if (cancelled || result.error) return
+      setCompletedTotal(result.total || 0)
+      setRuns((current) => (result.data || []).reduce((list, run) => upsertChecklistRun(list, run), current))
+    })
+    return () => { cancelled = true }
+  }, [section, completedPage])
+
+  useEffect(() => {
+    const needsLibrary = canViewChecklistLibrary && ["templates", "incidents", "approvals", "create", "reports"].includes(section)
+    if (!needsLibrary || libraryLoadedRef.current) return undefined
+    libraryLoadedRef.current = true
+    Promise.all([
+      getChecklistTemplates(),
+      getChecklistIncidents(),
+      getChecklistChangeRequests(),
+      getChecklistTemplateSuggestions()
+    ]).then(([templateResult, incidentResult, requestResult, suggestionResult]) => {
+      if (!templateResult.error) setTemplates(templateResult.data || [])
+      if (!incidentResult.error) setIncidents(incidentResult.data || [])
+      if (!requestResult.error) setChangeRequests(requestResult.data || [])
+      if (!suggestionResult.error) setSuggestions(suggestionResult.data || [])
+    })
+    return undefined
+  }, [section, canViewChecklistLibrary])
+
+  useEffect(() => {
+    if (section !== "alerts" || !canManageManagementAlerts) return undefined
+    getChecklistManagementAlerts().then((result) => {
+      if (!result.error) setManagementAlerts(result.data || [])
+    })
+    return undefined
+  }, [section, canManageManagementAlerts])
 
   useSupabaseRealtime({
     table: "checklist_runs",
@@ -2529,8 +2595,8 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
     await runChecklistAction(async () => {
       const result = await startChecklistRun(runId)
       if (result.error) return setMessage(result.error.message || "No se pudo iniciar la checklist.")
+      if (result.data) setRuns((current) => upsertChecklistRun(current, result.data))
       selectRun(runId, sectionRef.current)
-      refresh()
     })
   }
 
@@ -2625,10 +2691,10 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
       await flushAllChecklistPendingSaves()
       const result = await completeChecklistRun(runId)
       if (result.error) return setMessage(result.error.message || "Completa los items obligatorios antes de finalizar.")
+      if (result.data) setRuns((current) => upsertChecklistRun(current, result.data))
       clearActiveChecklistSession(user?.id, runId)
       setMessage("Checklist completada correctamente.")
       closeRunDetail()
-      refresh()
     })
   }
 
@@ -2717,6 +2783,7 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
         />
       )}
       {section === "overdue" && (
+        <>
         <ChecklistOverdue
           runs={visibleRuns}
           profiles={profiles}
@@ -2731,8 +2798,13 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
           currentUser={user}
           runActionBusy={runActionBusy}
         />
+        {overdueTotal > (overduePage + 1) * CHECKLIST_BUCKET_PAGE_SIZE ? (
+          <button type="button" className="tasks-secondary" onClick={() => setOverduePage((page) => page + 1)}>Cargar más vencidas</button>
+        ) : null}
+        </>
       )}
       {section === "completed" && (
+        <>
         <ChecklistCompleted
           runs={visibleRuns}
           processRunDetails={processRunDetails}
@@ -2748,6 +2820,10 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
           coverageByRunId={coverageByRunId}
           currentUser={user}
         />
+        {completedTotal > (completedPage + 1) * CHECKLIST_BUCKET_PAGE_SIZE ? (
+          <button type="button" className="tasks-secondary" onClick={() => setCompletedPage((page) => page + 1)}>Cargar más completadas</button>
+        ) : null}
+        </>
       )}
       {section === "templates" && canViewChecklistLibrary && (
         <ChecklistTemplatesView
@@ -2927,7 +3003,16 @@ function ChecklistsModule({ user, initialRunId = "", initialChecklistView = "" }
           approvalActionBusy={approvalActionBusy}
         />
       )}
-      {section === "reports" && canViewChecklistLibrary && <ChecklistReports runs={visibleRuns} templates={templates} profiles={profiles} />}
+      {section === "reports" && canViewChecklistLibrary && (
+        <ChecklistReports
+          user={user}
+          profiles={profiles}
+          selectedRun={selectedRun}
+          onSelect={(runId) => (runId ? selectRun(runId, "reports") : closeRunDetail())}
+          onUpdateItem={updateRunItem}
+          onComplete={completeRun}
+        />
+      )}
       {todayAdminAction ? (
         <ChecklistTodayAdminActionHost
           action={todayAdminAction}
@@ -3673,8 +3758,6 @@ function ChecklistTodayCard({
 }) {
   const [replacementOpen, setReplacementOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
-  const completedItems = (run.checklist_run_items || []).filter(itemHasAnswer).length
-  const totalItems = run.checklist_run_items?.length || 0
   const status = normalizeChecklistRunStatus(run?.status)
   const displayStatus = getChecklistOperationalDisplayStatus(run)
 
@@ -3692,7 +3775,7 @@ function ChecklistTodayCard({
         <div className="process-child-card__body">
           <h3 title={title}>{title}</h3>
           <p className={`process-child-card__status-line process-child-card__status-line--${tone}`}>{statusLabel}</p>
-          <p className="process-child-card__items">{completedItems}/{totalItems} ítems</p>
+          <p className="process-child-card__items">{checklistItemCountLabel(run)}</p>
           {!hideGroupMeta && (run.area || run.assigned_role) ? (
             <p className="process-child-card__meta">{[run.area, run.assigned_role].filter(Boolean).join(" · ")}</p>
           ) : null}
@@ -3828,7 +3911,7 @@ function ChecklistTodayCard({
         <strong>{progress}%</strong>
       </div>
       <div className="checklist-card-meta">
-        <span>{completedItems} / {totalItems} items</span>
+        <span>{checklistItemCountLabel(run)}</span>
         <span>Rol: {run.assigned_role || "Sin rol"}</span>
         {variant !== "today" ? <span>Corrida: {formatChecklistRunDateLabel(run.run_date)}</span> : null}
       </div>
@@ -5766,45 +5849,87 @@ function ChecklistRequestSummary({ title, request }) {
   )
 }
 
-function ChecklistReports({ runs, templates, profiles }) {
-  const [filters, setFilters] = useState({ area: "", profile: "", template: "", status: "", date: "", minProgress: "" })
+function ChecklistReports({ user, profiles, selectedRun, onSelect, onUpdateItem, onComplete }) {
+  const pageSize = 20
+  const [filters, setFilters] = useState({ area: "", date: "", page: 0 })
+  const [rows, setRows] = useState([])
+  const [total, setTotal] = useState(0)
+  const [searching, setSearching] = useState(false)
   const profileName = (id) => profiles.find((profile) => profile.id === id)?.full_name || id || "Sin colaborador"
-  const filteredRuns = runs.filter((run) => {
-    if (filters.area && run.area !== filters.area) return false
-    if (filters.profile && run.assigned_profile_id !== filters.profile) return false
-    if (filters.template && run.template_id !== filters.template) return false
-    if (filters.date && run.run_date !== filters.date) return false
-    if (filters.minProgress && checklistRunProgress(run) < Number(filters.minProgress)) return false
-    if (!filters.status) return true
-    if (filters.status === "completion_timing:on_time") {
-      return run.status === "completed" && getChecklistOperationalDisplayStatus(run) === CHECKLIST_OPERATIONAL_STATUS.COMPLETADA_A_TIEMPO
-    }
-    if (filters.status === "completion_timing:late") {
-      return run.status === "completed" && getChecklistOperationalDisplayStatus(run) === CHECKLIST_OPERATIONAL_STATUS.COMPLETADA_TARDE
-    }
-    if (filters.status === "replaced") return hasChecklistReplacement(run)
-    return run.status === filters.status
-  })
+  useEffect(() => {
+    if (!filters.date) return undefined
+    let cancelled = false
+    setSearching(true)
+    searchChecklistHistory({
+      date: filters.date,
+      area: filters.area,
+      page: filters.page,
+      pageSize
+    }).then((result) => {
+      if (cancelled) return
+      setSearching(false)
+      if (result.error) {
+        setRows([])
+        setTotal(0)
+        return
+      }
+      const seeAll = canSeeAllChecklistModuleRuns(user)
+      setRows((result.data || []).filter((run) => canSeeChecklistRun(run, user, profiles, { seeAll })))
+      setTotal(result.total || 0)
+    })
+    return () => { cancelled = true }
+  }, [filters, user, profiles])
   function updateFilter(field, value) {
-    setFilters((current) => ({ ...current, [field]: value }))
+    setFilters((current) => ({ ...current, [field]: value, page: 0 }))
+    if (field === "date" && !value) {
+      setRows([])
+      setTotal(0)
+    }
   }
+  const pageCount = Math.max(1, Math.ceil(total / pageSize))
   return (
     <div className="tasks-reports">
       <article className="tasks-panel">
-        <div className="tasks-panel-title"><div><h2>Filtros</h2><p className="tasks-muted">{filteredRuns.length} checklists encontradas</p></div></div>
+        <div className="tasks-panel-title"><div><h2>Filtros</h2><p className="tasks-muted">{filters.date ? `${total} checklists en esa fecha` : "Elegí una fecha para buscar"}</p></div></div>
         <div className="tasks-filters">
           <select value={filters.area} onChange={(event) => updateFilter("area", event.target.value)}><option value="">Todas las areas</option>{CHECKLIST_AREAS.map((area) => <option key={area} value={area}>{checklistAreaLabel(area)}</option>)}</select>
-          <select value={filters.profile} onChange={(event) => updateFilter("profile", event.target.value)}><option value="">Todos los responsables</option>{profiles.filter(isActiveChecklistProfile).map((profile) => <option key={profile.id} value={profile.id}>{profile.full_name || profile.username}</option>)}</select>
-          <select value={filters.template} onChange={(event) => updateFilter("template", event.target.value)}><option value="">Todas las checklists</option>{templates.map((template) => <option key={template.id} value={template.id}>{template.title}</option>)}</select>
-          <select value={filters.status} onChange={(event) => updateFilter("status", event.target.value)}><option value="">Todos los estados</option><option value="pending">Pendientes</option><option value="in_progress">En progreso</option><option value="completed">Completadas</option><option value="overdue">Vencidas</option><option value="completion_timing:on_time">Completadas a tiempo</option><option value="completion_timing:late">Completadas tarde</option><option value="replaced">Reasignadas</option></select>
           <input type="date" value={filters.date} onChange={(event) => updateFilter("date", event.target.value)} />
-          <input type="number" min="0" max="100" value={filters.minProgress} onChange={(event) => updateFilter("minProgress", event.target.value)} placeholder="% minimo" />
         </div>
       </article>
-      <ChecklistReportTable title="Cumplimiento por area" rows={groupChecklistCompliance(filteredRuns, (run) => run.area || "Sin area")} />
-      <ChecklistReportTable title="Cumplimiento por colaborador" rows={groupChecklistCompliance(filteredRuns, (run) => profileName(run.assigned_profile_id))} />
-      <ChecklistReportTable title="Cumplimiento por plantilla" rows={groupChecklistCompliance(filteredRuns, (run) => templates.find((template) => template.id === run.template_id)?.title || run.checklist_templates?.title || "Checklist")} />
-      <article className="tasks-panel"><h2>Checklists vencidas</h2>{filteredRuns.filter((run) => run.status === "overdue").map((run) => <CompactChecklistRun key={run.id} run={run} />)}{!filteredRuns.some((run) => run.status === "overdue") && <Empty text="No hay checklists vencidas." />}</article>
+      {selectedRun ? (
+        <ChecklistRunDetailShell
+          backLabel="← Volver al historial"
+          summary={selectedRun.checklist_templates?.title || "Checklist"}
+          selectedRun={selectedRun}
+          profiles={profiles}
+          currentUser={user}
+          onSelect={onSelect}
+          onUpdateItem={onUpdateItem}
+          onComplete={onComplete}
+        />
+      ) : null}
+      {!selectedRun && searching ? <p className="tasks-muted">Buscando respuestas…</p> : null}
+      {!selectedRun && filters.date ? (
+        <>
+          <ChecklistReportTable title="Cumplimiento por area" rows={groupChecklistCompliance(rows, (run) => run.area || "Sin area")} />
+          <ChecklistReportTable title="Cumplimiento por colaborador" rows={groupChecklistCompliance(rows, (run) => profileName(run.assigned_profile_id))} />
+          <ChecklistReportTable title="Cumplimiento por plantilla" rows={groupChecklistCompliance(rows, (run) => run.checklist_templates?.title || "Checklist")} />
+          <article className="tasks-panel">
+            <h2>Respuestas</h2>
+            {rows.map((run) => (
+              <button key={run.id} type="button" className="tasks-secondary" onClick={() => onSelect(run.id)}>
+                {run.checklist_templates?.title || "Checklist"} · {checklistAreaLabel(run.area)} · {run.status}
+              </button>
+            ))}
+            {!rows.length && !searching ? <Empty text="No hay respuestas para esa fecha y área." /> : null}
+            <div className="tasks-filters">
+              <button type="button" className="tasks-secondary" disabled={filters.page <= 0} onClick={() => setFilters((current) => ({ ...current, page: current.page - 1 }))}>Anterior</button>
+              <span className="tasks-muted">Página {filters.page + 1} de {pageCount}</span>
+              <button type="button" className="tasks-secondary" disabled={filters.page + 1 >= pageCount} onClick={() => setFilters((current) => ({ ...current, page: current.page + 1 }))}>Siguiente</button>
+            </div>
+          </article>
+        </>
+      ) : null}
     </div>
   )
 }
@@ -5819,10 +5944,6 @@ function ChecklistReportTable({ title, rows }) {
       </div>
     </article>
   )
-}
-
-function CompactChecklistRun({ run }) {
-  return <div className="tasks-compact"><div><strong>{run.checklist_templates?.title || "Checklist"}</strong><span>{run.run_date} · {run.area || "Sin area"}</span></div><Badge type="status" value={run.status} /></div>
 }
 
 function emptyChecklistItem() {
@@ -5968,11 +6089,29 @@ function groupChecklistCompliance(runs, getter) {
   return Object.values(grouped).map((row) => ({ ...row, rate: row.assigned ? Math.round((row.completed / row.assigned) * 100) : 0 })).sort((a, b) => b.assigned - a.assigned)
 }
 
-function checklistRunProgress(run) {
+function checklistItemCounts(run) {
   const items = run?.checklist_run_items || []
-  if (!items.length) return run?.status === "completed" ? 100 : 0
-  const done = items.filter(itemHasAnswer).length
-  return Math.round((done / items.length) * 100)
+  const loaded = items.some((item) => item?.id)
+  if (loaded) {
+    return { loaded: true, done: items.filter(itemHasAnswer).length, total: items.length }
+  }
+  return { loaded: false, done: null, total: Number(run?.item_total || 0) }
+}
+
+function checklistRunProgress(run) {
+  const counts = checklistItemCounts(run)
+  if (counts.loaded && counts.total) return Math.round((counts.done / counts.total) * 100)
+  const totalPoints = Number(run?.total_points || 0)
+  if (totalPoints > 0) return Math.round((Number(run?.earned_points || 0) / totalPoints) * 100)
+  if (run?.status === "completed") return 100
+  return 0
+}
+
+function checklistItemCountLabel(run) {
+  const counts = checklistItemCounts(run)
+  if (counts.loaded) return `${counts.done} / ${counts.total} items`
+  if (counts.total) return `${counts.total} items`
+  return "Preguntas al abrir"
 }
 
 function responsibleLabel(run, profiles) {

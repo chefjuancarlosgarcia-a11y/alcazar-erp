@@ -19,9 +19,11 @@ import {
   deleteInventoryImage,
   checkBarcodeExists,
   generateInternalBarcode,
+  getInventoryCatalogPage,
   getInventoryItemById,
   getInventoryItems,
   getInventoryMovements,
+  INVENTORY_CATALOG_PAGE_SIZE,
   INVENTORY_IMAGE_ALLOWED_TYPES,
   INVENTORY_IMAGE_MAX_BYTES,
   mapInventoryError,
@@ -154,14 +156,19 @@ function findRecipeWeightConversion(conversions, baseUnit) {
 }
 
 function InventoryBase({ section = "inventario", initialAreaId = "todos" }) {
-  useErpPerfModule(`inventario-${section}`)
   const { user } = useAuth()
   const canManage = canManageInventory(user)
   const canEditCatalog = canManage && section !== "movimientosInventario"
   const [items, setItems] = useState([])
+  const [catalogPage, setCatalogPage] = useState(1)
+  const [catalogTotal, setCatalogTotal] = useState(0)
+  const [catalogInvestment, setCatalogInvestment] = useState(0)
+  const [listRefresh, setListRefresh] = useState(0)
+  const [importItems, setImportItems] = useState([])
   const [areas, setAreas] = useState([])
   const [movements, setMovements] = useState([])
   const [loading, setLoading] = useState(true)
+  useErpPerfModule(`inventario-${section}`, { ready: !loading })
   const [message, setMessage] = useState("")
   const [error, setError] = useState("")
   const [realtimeNotice, setRealtimeNotice] = useState("")
@@ -187,6 +194,16 @@ function InventoryBase({ section = "inventario", initialAreaId = "todos" }) {
   const [testFlowFilter, setTestFlowFilter] = useState(TEST_FLOW_FILTER.REAL)
   const realtimeTimerRef = useRef(null)
   const realtimeRefreshRef = useRef(null)
+  const catalogRequestRef = useRef(0)
+
+  async function refreshMovements() {
+    const movementsResult = await getInventoryMovements({ limit: 100, testFlowFilter })
+    if (movementsResult.error) {
+      setError("No se pudo actualizar el inventario en vivo.")
+      return
+    }
+    setMovements(movementsResult.data || [])
+  }
 
   function refreshFromRealtime(showMovementNotice = false) {
     if (showMovementNotice) {
@@ -195,7 +212,10 @@ function InventoryBase({ section = "inventario", initialAreaId = "todos" }) {
       realtimeTimerRef.current = window.setTimeout(() => setRealtimeNotice(""), 3500)
     }
     window.clearTimeout(realtimeRefreshRef.current)
-    realtimeRefreshRef.current = window.setTimeout(refreshOperationalData, 350)
+    realtimeRefreshRef.current = window.setTimeout(() => {
+      setListRefresh((value) => value + 1)
+      if (showMovementNotice || section === "movimientosInventario") refreshMovements()
+    }, 350)
   }
 
   const stockRealtime = useSupabaseRealtime({
@@ -211,8 +231,28 @@ function InventoryBase({ section = "inventario", initialAreaId = "todos" }) {
   const realtimeActive = stockRealtime.isLive && movementsRealtime.isLive
 
   useEffect(() => {
-    refresh()
-  }, [])
+    let mounted = true
+    async function loadShell() {
+      const [areasResult, suppliersResult, categoriesResult, unitConversionsResult] = await Promise.all([
+        getActiveAreas(),
+        canEditCatalog ? getSuppliers() : Promise.resolve({ data: [], error: null }),
+        getActiveInventoryCategories(),
+        getInventoryUnitConversions()
+      ])
+      if (!mounted) return
+      if (areasResult.error) setError("No se pudo cargar el inventario desde Supabase. Verifica que la migración 004 esté aplicada.")
+      setAreas(areasResult.data || [])
+      setInventoryCategories(categoriesResult.data || [])
+      setGlobalUnitConversions(unitConversionsResult.data || [])
+      setCategoriesLoading(false)
+      if (suppliersResult.error) setError(suppliersResult.error.message || "No se pudieron cargar los proveedores desde Supabase.")
+      if (categoriesResult.error) setError(categoriesResult.error.message || "No se pudieron cargar las categorías de inventario.")
+      setProviderOptions(uniqueProviderNames(suppliersResult.data || []))
+      if (section !== "inventario") setLoading(false)
+    }
+    loadShell()
+    return () => { mounted = false }
+  }, [canEditCatalog])
 
   useEffect(() => {
     if (!showItemForm || !editingItem || !inventoryCategories.length) return
@@ -228,54 +268,58 @@ function InventoryBase({ section = "inventario", initialAreaId = "todos" }) {
     window.clearTimeout(realtimeRefreshRef.current)
   }, [])
 
-  async function refresh() {
+  async function loadCatalogPage(search = query, page = catalogPage) {
+    if (section !== "inventario") return []
+    const requestId = catalogRequestRef.current + 1
+    catalogRequestRef.current = requestId
     setLoading(true)
-    setError("")
-    const [areasResult, itemsResult, movementsResult, suppliersResult, categoriesResult, unitConversionsResult] = await Promise.all([
-      getActiveAreas(),
-      getInventoryItems(),
-      getInventoryMovements({ limit: 100, testFlowFilter }),
-      canEditCatalog ? getSuppliers() : Promise.resolve({ data: [], error: null }),
-      getActiveInventoryCategories(),
-      getInventoryUnitConversions()
-    ])
-    if (areasResult.error || itemsResult.error || movementsResult.error) {
-      setError("No se pudo cargar el inventario desde Supabase. Verifica que la migración 004 esté aplicada.")
-    }
-    setAreas(areasResult.data || [])
-    setItems(itemsResult.data || [])
-    setMovements(movementsResult.data || [])
-    setInventoryCategories(categoriesResult.data || [])
-    setGlobalUnitConversions(unitConversionsResult.data || [])
-    setCategoriesLoading(false)
-    if (suppliersResult.error) {
-      setError(suppliersResult.error.message || "No se pudieron cargar los proveedores desde Supabase.")
-    }
-    if (categoriesResult.error) {
-      setError(categoriesResult.error.message || "No se pudieron cargar las categorías de inventario.")
-    }
-    setProviderOptions(uniqueProviderNames(suppliersResult.data || []))
+    const result = await getInventoryCatalogPage({
+      search,
+      activeOnly: areaFilter !== "todos" ? true : null,
+      limit: INVENTORY_CATALOG_PAGE_SIZE,
+      offset: Math.max(0, page - 1) * INVENTORY_CATALOG_PAGE_SIZE
+    })
+    if (requestId !== catalogRequestRef.current) return result.data
+    if (result.error) setError(result.error.message || "No se pudo cargar el inventario. Aplica la migración 214 en Supabase.")
+    setItems(result.data)
+    setCatalogTotal(result.total)
+    setCatalogInvestment(result.investment)
     setLoading(false)
-    return itemsResult.data || []
+    return result.data
+  }
+
+  useEffect(() => {
+    if (section !== "inventario") return undefined
+    const handle = window.setTimeout(() => {
+      loadCatalogPage(query, catalogPage)
+    }, 300)
+    return () => window.clearTimeout(handle)
+  }, [section, query, areaFilter, catalogPage, listRefresh])
+
+  async function refresh(overrides = {}) {
+    const search = overrides.search ?? query
+    const page = overrides.page ?? 1
+    if (overrides.search != null) setQuery(overrides.search)
+    setCatalogPage(page)
+    setListRefresh((value) => value + 1)
+    if (section === "movimientosInventario") await refreshMovements()
+    if (section !== "inventario") return items
+    return loadCatalogPage(search, page)
   }
 
   useEffect(() => {
     if (section !== "movimientosInventario") return undefined
-    refreshOperationalData()
+    refreshMovements()
   }, [testFlowFilter, section])
 
-  async function refreshOperationalData() {
-    const [itemsResult, movementsResult] = await Promise.all([
-      getInventoryItems(),
-      getInventoryMovements({ limit: 100, testFlowFilter })
-    ])
-    if (itemsResult.error || movementsResult.error) {
-      setError("No se pudo actualizar el inventario en vivo.")
-      return
-    }
-    setItems(itemsResult.data || [])
-    setMovements(movementsResult.data || [])
-  }
+  useEffect(() => {
+    if (!importOpen) return undefined
+    let mounted = true
+    getInventoryItems().then((result) => {
+      if (mounted && !result.error) setImportItems(result.data || [])
+    })
+    return () => { mounted = false }
+  }, [importOpen])
 
   function openCreate() {
     setEditingItem(null)
@@ -648,6 +692,7 @@ function InventoryBase({ section = "inventario", initialAreaId = "todos" }) {
   }
 
   function openAdjustment(item, areaId = areaFilter === "todos" ? "almacen" : areaFilter) {
+    setItems((current) => (current.some((entry) => entry.id === item.id) ? current : [item, ...current]))
     setAdjustment({
       ...EMPTY_ADJUSTMENT,
       itemId: item.id,
@@ -770,10 +815,6 @@ function InventoryBase({ section = "inventario", initialAreaId = "todos" }) {
     return { migrated, failed: failures.length }
   }
 
-  const visibleItems = useMemo(() => items.filter((item) => {
-    const text = `${item.name || ""} ${item.sku || ""} ${item.barcode || ""} ${item.category || ""}`.toLowerCase()
-    return (!query || text.includes(query.toLowerCase())) && (areaFilter === "todos" || item.active !== false)
-  }), [areaFilter, items, query])
   const pendingLegacyCount = legacyItems.filter((item) => !item.migratedToSupabaseId).length
   const movementItems = Object.fromEntries(items.map((item) => [item.id, item]))
   const areaNames = Object.fromEntries(areas.map((area) => [area.id, area.name]))
@@ -824,12 +865,16 @@ function InventoryBase({ section = "inventario", initialAreaId = "todos" }) {
       {section === "inventario" && (
         <InventoryCatalog
           loading={loading}
-          items={visibleItems}
+          items={items}
+          total={catalogTotal}
+          investment={catalogInvestment}
+          page={catalogPage}
+          onPageChange={setCatalogPage}
           areas={areas}
           query={query}
-          setQuery={setQuery}
+          setQuery={(value) => { setCatalogPage(1); setQuery(value) }}
           areaFilter={areaFilter}
-          setAreaFilter={setAreaFilter}
+          setAreaFilter={(value) => { setCatalogPage(1); setAreaFilter(value) }}
           canManage={canManage}
           statusToggleItemId={statusToggleItemId}
           onEdit={openEdit}
@@ -837,7 +882,15 @@ function InventoryBase({ section = "inventario", initialAreaId = "todos" }) {
           onAdjust={openAdjustment}
         />
       )}
-      {section === "inventarioAreas" && <AreaStockDashboard items={items} areas={areas} initialAreaId={initialAreaId} canManage={canManage} onAdjust={openAdjustment} />}
+      {section === "inventarioAreas" && (
+        <AreaStockDashboard
+          areas={areas}
+          initialAreaId={initialAreaId}
+          canManage={canManage}
+          onAdjust={openAdjustment}
+          refreshToken={listRefresh}
+        />
+      )}
       {section === "movimientosInventario" && <MovementsTable movements={movements} items={movementItems} areas={areaNames} loading={loading} />}
 
       {showItemForm && (
@@ -871,7 +924,7 @@ function InventoryBase({ section = "inventario", initialAreaId = "todos" }) {
       )}
       {adjustment && <AdjustmentModal adjustment={adjustment} setAdjustment={setAdjustment} items={items} areas={areas} onSave={saveAdjustment} onClose={() => setAdjustment(null)} />}
       {legacyOpen && <LegacyModal items={legacyItems} canManage={canManage} onMigrate={migrateLegacyItem} onMigrateSelected={migrateSelectedLegacyItems} onClose={() => setLegacyOpen(false)} />}
-      {importOpen && <InventoryImportModal areas={areas} existingItems={items} onClose={() => setImportOpen(false)} onImported={refresh} />}
+      {importOpen && <InventoryImportModal areas={areas} existingItems={importItems} onClose={() => setImportOpen(false)} onImported={refresh} />}
       {unitChangeWarning && (
         <InventoryUnitChangeWarningModal
           requisitions={unitChangeWarning.requisitions}
@@ -890,16 +943,8 @@ function InventoryBase({ section = "inventario", initialAreaId = "todos" }) {
   )
 }
 
-function InventoryCatalog({ loading, items, areas, query, setQuery, areaFilter, setAreaFilter, canManage, statusToggleItemId, onEdit, onToggleActive, onAdjust }) {
-  const [page, setPage] = useState(1)
-  const pagedItems = pageItems(items, page)
-  const totalInvestment = items.reduce((total, item) => (
-    total + Number(item.totalQuantity || 0) * Number(item.cost_per_base_unit || 0)
-  ), 0)
-
-  useEffect(() => {
-    setPage(1)
-  }, [query, areaFilter])
+function InventoryCatalog({ loading, items, total, investment, page, onPageChange, areas, query, setQuery, areaFilter, setAreaFilter, canManage, statusToggleItemId, onEdit, onToggleActive, onAdjust }) {
+  const totalInvestment = Number(investment || 0)
 
   return (
     <>
@@ -915,13 +960,13 @@ function InventoryCatalog({ loading, items, areas, query, setQuery, areaFilter, 
         <strong>{quetzales(totalInvestment)}</strong>
         {!loading && items.length > 0 && (
           <small className="inventory-base-muted">
-            {items.length} producto(s) en esta vista{query.trim() ? " (filtrados)" : ""}
+            {total} producto(s) en esta vista{query.trim() ? " (filtrados)" : ""}
           </small>
         )}
       </div>
       <div className="inventory-table">
         <div className="inventory-table-head"><span>Producto</span><span>Unidad</span><span>Stock área</span><span>Stock total</span><span>Valor</span><span>Mínimo</span><span>Estado</span><span>Acciones</span></div>
-        {loading ? <p className="inventory-empty">Cargando inventario...</p> : pagedItems.map((item) => {
+        {loading ? <p className="inventory-empty">Cargando inventario...</p> : items.map((item) => {
           const areaStock = areaFilter === "todos" ? item.totalQuantity : stockOf(item, areaFilter)
           const minimum = areaFilter === "todos" ? minimumOf(item, "almacen") : minimumOf(item, areaFilter)
           const investment = Number(item.totalQuantity || 0) * Number(item.cost_per_base_unit || 0)
@@ -960,12 +1005,19 @@ function InventoryCatalog({ loading, items, areas, query, setQuery, areaFilter, 
         })}
         {!loading && !items.length && <p className="inventory-empty">No hay productos registrados para esta selección.</p>}
       </div>
-      {!loading && <PaginationControls page={page} total={items.length} onChange={setPage} />}
+      {!loading && (
+        <PaginationControls
+          page={page}
+          total={total}
+          pageSize={INVENTORY_CATALOG_PAGE_SIZE}
+          onChange={onPageChange}
+        />
+      )}
     </>
   )
 }
 
-function AreaStockDashboard({ items, areas, initialAreaId, canManage, onAdjust }) {
+function AreaStockDashboard({ areas, initialAreaId, canManage, onAdjust, refreshToken = 0 }) {
   const defaultAreaId = initialAreaId && initialAreaId !== "todos" ? initialAreaId : "almacen"
   const [selectedAreaId, setSelectedAreaId] = useState(defaultAreaId)
   const [search, setSearch] = useState("")
@@ -973,49 +1025,67 @@ function AreaStockDashboard({ items, areas, initialAreaId, canManage, onAdjust }
   const [showWithoutStock, setShowWithoutStock] = useState(false)
   const [previewItem, setPreviewItem] = useState(null)
   const [page, setPage] = useState(1)
+  const [items, setItems] = useState([])
+  const [total, setTotal] = useState(0)
+  const [metrics, setMetrics] = useState({ stocked: 0, low: 0, empty: 0 })
+  const [loading, setLoading] = useState(true)
+  const requestRef = useRef(0)
 
   const selectedArea = areas.find((area) => area.id === selectedAreaId)
     || areas.find((area) => area.id === "almacen")
     || areas[0]
+  const isWarehouse = selectedArea?.id === "almacen"
+
+  useEffect(() => {
+    if (!selectedArea) return undefined
+    const handle = window.setTimeout(async () => {
+      const requestId = requestRef.current + 1
+      requestRef.current = requestId
+      setLoading(true)
+      const result = await getInventoryCatalogPage({
+        search,
+        areaId: selectedArea.id,
+        activeOnly: true,
+        status: statusFilter,
+        hideZero: !isWarehouse && !showWithoutStock,
+        limit: INVENTORY_CATALOG_PAGE_SIZE,
+        offset: Math.max(0, page - 1) * INVENTORY_CATALOG_PAGE_SIZE
+      })
+      if (requestId !== requestRef.current) return
+      setItems(result.data || [])
+      setTotal(result.total || 0)
+      setMetrics(result.metrics || { stocked: 0, low: 0, empty: 0 })
+      setLoading(false)
+    }, 300)
+    return () => window.clearTimeout(handle)
+  }, [search, statusFilter, showWithoutStock, selectedAreaId, page, refreshToken, isWarehouse, areas.length])
+
   if (!selectedArea) return <p className="inventory-empty">No hay áreas activas registradas.</p>
 
-  const isWarehouse = selectedArea.id === "almacen"
-  const activeItems = items.filter((item) => item.active !== false)
-  const visibleItems = activeItems.filter((item) => {
-    const quantity = stockOf(item, selectedArea.id)
-    const minimum = minimumOf(item, selectedArea.id)
-    const matchesText = !search || `${item.name} ${item.sku || ""} ${item.category || ""}`.toLocaleLowerCase("es").includes(search.toLocaleLowerCase("es"))
-    const hasOperationalStock = isWarehouse || showWithoutStock || quantity > 0
-    const matchesStatus = statusFilter === "todos"
-      || (statusFilter === "bajo" && minimum > 0 && quantity <= minimum)
-      || (statusFilter === "agotados" && quantity <= 0)
-    return matchesText && hasOperationalStock && matchesStatus
-  })
-  const pagedItems = pageItems(visibleItems, page)
-  const stockedCount = activeItems.filter((item) => stockOf(item, selectedArea.id) > 0).length
-  const lowCount = activeItems.filter((item) => stockOf(item, selectedArea.id) > 0 && minimumOf(item, selectedArea.id) > 0 && stockOf(item, selectedArea.id) <= minimumOf(item, selectedArea.id)).length
-  const emptyCount = activeItems.filter((item) => stockOf(item, selectedArea.id) <= 0).length
+  const stockedCount = metrics.stocked
+  const lowCount = metrics.low
+  const emptyCount = metrics.empty
 
   return <div className="inventory-area-view">
     <nav className="inventory-area-tabs" aria-label="Seleccionar área">
       {areas.map((area) => (
-        <button type="button" className={area.id === selectedArea.id ? "active" : ""} key={area.id} onClick={() => setSelectedAreaId(area.id)}>
+        <button type="button" className={area.id === selectedArea.id ? "active" : ""} key={area.id} onClick={() => { setPage(1); setSelectedAreaId(area.id) }}>
           {area.name}
         </button>
       ))}
     </nav>
     <div className="inventory-area-controls">
-      <select aria-label="Área seleccionada" value={selectedArea.id} onChange={(event) => setSelectedAreaId(event.target.value)}>
+      <select aria-label="Área seleccionada" value={selectedArea.id} onChange={(event) => { setPage(1); setSelectedAreaId(event.target.value) }}>
         {areas.map((area) => <option key={area.id} value={area.id}>{area.name}</option>)}
       </select>
-      <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Buscar producto, SKU o categoría..." />
-      <select aria-label="Filtrar estado" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+      <input value={search} onChange={(event) => { setPage(1); setSearch(event.target.value) }} placeholder="Buscar producto, SKU o categoría..." />
+      <select aria-label="Filtrar estado" value={statusFilter} onChange={(event) => { setPage(1); setStatusFilter(event.target.value) }}>
         <option value="todos">Todos</option>
         <option value="bajo">Bajo mínimo</option>
         <option value="agotados">Agotados</option>
       </select>
       <label className="inventory-area-checkbox">
-        <input type="checkbox" checked={showWithoutStock} onChange={(event) => setShowWithoutStock(event.target.checked)} />
+        <input type="checkbox" checked={showWithoutStock} onChange={(event) => { setPage(1); setShowWithoutStock(event.target.checked) }} />
         Mostrar productos sin stock
       </label>
     </div>
@@ -1032,7 +1102,7 @@ function AreaStockDashboard({ items, areas, initialAreaId, canManage, onAdjust }
         </div>
       </header>
       <div className="inventory-area-list">
-        {pagedItems.map((item) => (
+        {loading ? <p className="inventory-empty">Cargando existencias...</p> : items.map((item) => (
           <article className="inventory-area-line" key={item.id}>
             <button type="button" className="inventory-area-image-button" onClick={() => setPreviewItem(item)} aria-label={`Ampliar imagen de ${item.name}`}>
               <ProductImage item={item} />
@@ -1043,7 +1113,7 @@ function AreaStockDashboard({ items, areas, initialAreaId, canManage, onAdjust }
             {canManage && <button type="button" onClick={() => onAdjust(item, selectedArea.id)}>Ajustar</button>}
           </article>
         ))}
-        {!visibleItems.length && (
+        {!loading && !items.length && (
           <p className="inventory-empty">
             {!isWarehouse && !showWithoutStock
               ? "Esta área aún no tiene productos con stock transferido."
@@ -1051,7 +1121,14 @@ function AreaStockDashboard({ items, areas, initialAreaId, canManage, onAdjust }
           </p>
         )}
       </div>
-      <PaginationControls page={page} total={visibleItems.length} onChange={setPage} />
+      {!loading && (
+        <PaginationControls
+          page={page}
+          total={total}
+          pageSize={INVENTORY_CATALOG_PAGE_SIZE}
+          onChange={setPage}
+        />
+      )}
     </section>
     {previewItem && (
       <div className="inventory-image-lightbox" role="presentation" onClick={() => setPreviewItem(null)}>
@@ -1075,7 +1152,7 @@ function MovementsTable({ movements, items, areas, loading }) {
     {loading ? <p className="inventory-empty">Cargando movimientos...</p> : pagedMovements.map((movement) => (
       <article className={`inventory-movement-row${movement.is_test ? " inventory-movement-row--test" : ""}`} key={movement.id}>
         <div className="inventory-movement-row__product">
-          <strong>{items[movement.item_id]?.name || "Producto"}</strong>
+          <strong>{movement.item?.name || items[movement.item_id]?.name || "Producto"}</strong>
           {movement.is_test && <TestFlowBadge />}
           <small>{movement.movement_type}</small>
         </div>
